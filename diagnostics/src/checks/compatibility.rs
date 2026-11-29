@@ -557,7 +557,13 @@ pub fn check_wps() -> WpsStatus {
         }
     }
 
-    let installed = has_bin || has_office6 || has_desktop;
+    let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let has_flatpak_wps = Path::new("/var/lib/flatpak/app/com.wps.Office").exists()
+        || PathBuf::from(&home)
+            .join(".local/share/flatpak/app/com.wps.Office")
+            .exists();
+
+    let installed = has_bin || has_office6 || has_desktop || has_flatpak_wps;
     if !installed {
         return WpsStatus {
             installed: false,
@@ -567,7 +573,6 @@ pub fn check_wps() -> WpsStatus {
         };
     }
 
-    let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let user_app_dir = PathBuf::from(&home).join(".local/share/applications");
     let mut desktop_files_patched = 0;
 
@@ -587,7 +592,13 @@ pub fn check_wps() -> WpsStatus {
 
     let env_file = PathBuf::from(&home).join(".config/environment.d/99-clak-wps.conf");
     let env_configured = env_file.exists();
-    let configured = desktop_files_patched > 0 || env_configured;
+    let flatpak_override =
+        PathBuf::from(&home).join(".local/share/flatpak/overrides/com.wps.Office");
+    let flatpak_configured = !has_flatpak_wps
+        || fs::read_to_string(&flatpak_override)
+            .map(|c| c.contains("QT_IM_MODULE=fcitx"))
+            .unwrap_or(false);
+    let configured = (desktop_files_patched > 0 || env_configured) && flatpak_configured;
 
     WpsStatus {
         installed: true,
@@ -643,6 +654,34 @@ pub fn fix_wps_compatibility() -> Result<usize, String> {
     if fs::create_dir_all(&env_dir).is_ok() {
         let env_file = env_dir.join("99-clak-wps.conf");
         let _ = fs::write(env_file, "QT_IM_MODULE=fcitx\n");
+    }
+
+    // flatpak override cho com.wps.Office neu co cai flatpak
+    let has_flatpak_wps = Path::new("/var/lib/flatpak/app/com.wps.Office").exists()
+        || PathBuf::from(&home)
+            .join(".local/share/flatpak/app/com.wps.Office")
+            .exists();
+    if has_flatpak_wps {
+        let fp_dir = PathBuf::from(&home).join(".local/share/flatpak/overrides");
+        if fs::create_dir_all(&fp_dir).is_ok() {
+            let fp_file = fp_dir.join("com.wps.Office");
+            let existing = fs::read_to_string(&fp_file).unwrap_or_default();
+            if !existing.contains("QT_IM_MODULE=fcitx") {
+                let mut next = existing;
+                if !next.contains("[Environment]") {
+                    if !next.is_empty() && !next.ends_with('\n') {
+                        next.push('\n');
+                    }
+                    next.push_str("[Environment]\n");
+                } else if !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                next.push_str("QT_IM_MODULE=fcitx\n");
+                if fs::write(&fp_file, next).is_ok() {
+                    patched_count += 1;
+                }
+            }
+        }
     }
 
     // cap nhat desktop database
