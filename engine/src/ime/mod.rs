@@ -853,7 +853,11 @@ impl ClakContext {
                 let mut prev_chars = before_cur.chars().rev();
                 if let Some(prev_ch) = prev_chars.next() {
                     let is_ident_boundary = match prev_ch {
-                        '_' | '/' => true,
+                        '_' => true,
+                        '/' => {
+                            let token = before_cur.rsplit(char::is_whitespace).next().unwrap_or("");
+                            token.starts_with('/') || token.contains("://") || token.contains("//")
+                        }
                         '.' => prev_chars
                             .next()
                             .map(|c| !c.is_whitespace())

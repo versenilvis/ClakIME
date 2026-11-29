@@ -656,6 +656,15 @@ fn test_contractions_and_boundary_punctuation() {
     assert_eq!(simulate_typing("image.gif"), "image.gif");
     assert_eq!(simulate_typing("100w"), "100w");
     assert_eq!(simulate_typing("1casi"), "1cái");
+
+    // slash between words allows Vietnamese typing (e.g. trắng/đen), while /path and :// stay guarded
+    assert_eq!(simulate_typing("trawngs/dden"), "trắng/đen");
+    assert_eq!(simulate_typing("nam/nuwx"), "nam/nữ");
+    assert_eq!(
+        simulate_typing("https://githuw/test"),
+        "https://githuw/test"
+    );
+    assert_eq!(simulate_typing("/usrs"), "/usrs");
 }
 
 #[test]
