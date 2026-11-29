@@ -333,9 +333,13 @@ void ClakEngine::toggleAppEnabled(const std::string& app) {
   }
   utils::clakLog("toggled input state for app '" + app + "' -> " + (next ? "VI" : "EN"));
   if (instance_) {
+    auto* target_ic = instance_->lastFocusedInputContext();
     toggle_vi_action_.setIcon("clak-tray-vi-on");
     toggle_vi_action_.setShortText(next ? "Tiếng Việt" : "Tiếng Anh");
-    toggle_vi_action_.update(instance_->lastFocusedInputContext());
+    toggle_vi_action_.update(target_ic);
+    if (target_ic) {
+      target_ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+    }
   }
 }
 
@@ -349,9 +353,13 @@ void ClakEngine::setAppEnabled(const std::string& app, bool enabled) {
     global_enabled_ = enabled;
   }
   if (instance_) {
+    auto* target_ic = instance_->lastFocusedInputContext();
     toggle_vi_action_.setIcon("clak-tray-vi-on");
     toggle_vi_action_.setShortText(enabled ? "Tiếng Việt" : "Tiếng Anh");
-    toggle_vi_action_.update(instance_->lastFocusedInputContext());
+    toggle_vi_action_.update(target_ic);
+    if (target_ic) {
+      target_ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+    }
   }
 }
 
@@ -452,8 +460,9 @@ std::string ClakEngine::subMode(const fcitx::InputMethodEntry& entry, fcitx::Inp
 
 std::string ClakEngine::subModeIconImpl(const fcitx::InputMethodEntry& entry, fcitx::InputContext& ic) {
   FCITX_UNUSED(entry);
-  FCITX_UNUSED(ic);
-  return "org.fcitx.Fcitx5.clak";
+  auto* state = ic.propertyFor(&factory_);
+  std::string app = state ? state->appKey() : (ic.program().empty() ? "default" : ic.program());
+  return isAppEnabled(app) ? "clak-vi" : "clak-en";
 }
 
 std::string ClakEngine::subModeLabelImpl(const fcitx::InputMethodEntry& entry, fcitx::InputContext& ic) {
