@@ -322,6 +322,26 @@ void ClakState::doCommitDirect(const std::string& text) {
     }
 }
 
+bool ClakState::shouldDirectCommitPrintableKey(uint32_t sym, bool has_ctrl_alt, uint64_t now_us) {
+    if (has_ctrl_alt || sym < 0x20 || sym >= 0xff00) {
+        return false;
+    }
+    auto* profile = currentProfile();
+    if (profile && profile->directCommitPrintableKey()) {
+        return true;
+    }
+    // keep printable keys on commitString within 50ms of a commit on D-Bus frontends
+    // so a fast forwarded key cannot overtake the preceding commitString over IPC
+    if (ic_ && ic_->frontend() && last_commit_time_us_ > 0 && now_us >= last_commit_time_us_ &&
+        (now_us - last_commit_time_us_) < 50000ULL) {
+        std::string_view fe(ic_->frontend());
+        if (fe == "dbus" || fe == "ibus") {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ClakState::forwardBackspacePressRelease(size_t count) {
     if (!ic_ || count == 0) return;
     // x11/wayland keycode 22 matches evdev KEY_BACKSPACE (14 + 8)
@@ -520,9 +540,7 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
         switch (cmd.cmd_type) {
             case CLAK_CMD_FORWARD_KEY: {
                 if (ic_) {
-                    auto* profile = currentProfile();
-                    bool is_printable = (cmd.sym >= 0x20 && cmd.sym < 0xff00);
-                    if (profile && profile->directCommitPrintableKey() && is_printable) {
+                    if (shouldDirectCommitPrintableKey(cmd.sym, false, fcitx::now(CLOCK_MONOTONIC))) {
                         std::string s = fcitx::Key::keySymToUTF8(static_cast<fcitx::KeySym>(cmd.sym));
                         if (!s.empty()) {
                             doCommitDirect(s);
@@ -1009,7 +1027,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         } else {
             last_text_len_ = 1;
         }
-        if (currentProfile()->directCommitPrintableKey() && !has_ctrl_alt && !key_str.empty() && sym < 0xff00) {
+        if (shouldDirectCommitPrintableKey(sym, has_ctrl_alt, fcitx::now(CLOCK_MONOTONIC)) && !key_str.empty()) {
             doCommitString(key_str);
             logLatency(currentProfile()->name(), op_start_us_, "COMMIT");
             op_start_us_ = 0;

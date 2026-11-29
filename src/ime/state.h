@@ -84,6 +84,7 @@ private:
   std::string activeSite() { return editor_context_.activeSite(); }
   void doCommitString(const std::string& text);
   void doCommitDirect(const std::string& text);
+  bool shouldDirectCommitPrintableKey(uint32_t sym, bool has_ctrl_alt, uint64_t now_us);
   void forwardBackspacePressRelease(size_t count);
   bool scheduleForwardBackspaceFallback(size_t count, const std::string& commit_str, const std::string& app);
   std::string classifyGroup(const std::string& app, const std::string& site, bool is_autofill, bool used_uinput);
