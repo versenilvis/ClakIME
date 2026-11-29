@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.9.4](https://github.com/versenilvis/ClakIME/releases/tag/v0.9.4) - 2026-11-29
+
+### Bug fixes
+
+- Support Flatpak com.wps.Office in check_wps and fix_wps_compatibility ([104888](https://github.com/versenilvis/ClakIME/commit/10488878ad032648b5cd1402bf97a9e8a1565d1f))
+- Keep printable keys on commitString within 50ms of commit on D-Bus/IBus ([a7a73e](https://github.com/versenilvis/ClakIME/commit/a7a73e306189158b3cc1461318ade2573192fd55))
+- Allow Vietnamese typing after slash between words (e.g. trắng/đen) ([d40cf7](https://github.com/versenilvis/ClakIME/commit/d40cf75cdd2fcd972411faaef676119a02d70ee2))
+
+### Features
+
+- Show VI/EN status icon in system tray and keep menu language icon bright ([449abb](https://github.com/versenilvis/ClakIME/commit/449abb3fd68dad87ae8bf2b601c21bf19c7db952))
+
 ## [v0.9.3](https://github.com/versenilvis/ClakIME/releases/tag/v0.9.3) - 2026-11-26
 
 ### Bug fixes
