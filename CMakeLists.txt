@@ -154,7 +154,7 @@ add_library(clak_rust_engine INTERFACE)
 target_link_libraries(clak_rust_engine INTERFACE "${CLAK_ENGINE_LIB}")
 add_dependencies(clak_rust_engine clak_engine_build)
 
-set(CLAK_SOURCES
+set(CLAK_PLATFORM_SOURCES
     src/de/hyprland.cpp
     src/de/sway_niri.cpp
     src/de/gnome.cpp
@@ -181,6 +181,27 @@ set(CLAK_SOURCES
     src/ime/adaptive_pacing.cpp
     src/ime/caret_tracker.cpp
     src/ime/editor_context.cpp
+)
+
+add_library(clak_platform STATIC ${CLAK_PLATFORM_SOURCES})
+set_target_properties(clak_platform PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(clak_platform PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine
+)
+target_link_libraries(clak_platform PUBLIC
+    clak_rust_engine
+    input
+    udev
+    pthread
+    dl
+    m
+    xcb
+)
+
+set(CLAK_SOURCES
     src/ime/hotkey_handler.cpp
     src/ime/state.cpp
     src/engine.cpp
@@ -217,14 +238,8 @@ target_include_directories(clak_core PUBLIC
     /usr/include/Fcitx5/Module
 )
 target_link_libraries(clak_core PUBLIC
+    clak_platform
     Fcitx5::Core
-    clak_rust_engine
-    input
-    udev
-    pthread
-    dl
-    m
-    xcb
 )
 if(TARGET PkgConfig::Fcitx5Module)
     target_link_libraries(clak_core PUBLIC PkgConfig::Fcitx5Module)
@@ -244,15 +259,53 @@ target_include_directories(clak PRIVATE
 )
 
 target_link_libraries(clak PRIVATE
+    clak_platform
     Fcitx5::Core
-    clak_rust_engine
-    input
-    udev
-    pthread
-    dl
-    m
-    xcb
 )
+
+option(ENABLE_IBUS "Build IBus frontend (ibus-engine-clak)" ON)
+if(ENABLE_IBUS AND PKG_CONFIG_FOUND)
+    pkg_check_modules(IBUS IMPORTED_TARGET ibus-1.0 glib-2.0 gio-2.0)
+    if(IBUS_FOUND)
+        add_executable(ibus-engine-clak
+            src/ibus/ibus_engine.cpp
+            src/ibus/main.cpp
+        )
+        target_include_directories(ibus-engine-clak PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/engine
+        )
+        target_link_libraries(ibus-engine-clak PRIVATE
+            clak_platform
+            PkgConfig::IBUS
+        )
+        set(CLAK_IBUS_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/ibus-engine-clak --ibus")
+        set(CLAK_GUI_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/clak-gui")
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/data/ibus/clak.xml.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/clak-ibus.xml"
+            @ONLY
+        )
+        set(CLAK_IBUS_EXEC "$ENV{HOME}/.local/bin/ibus-engine-clak --ibus")
+        set(CLAK_GUI_EXEC "$ENV{HOME}/.local/bin/clak-gui")
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/data/ibus/clak.xml.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/clak-ibus-local.xml.in"
+            @ONLY
+        )
+        file(GENERATE
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/clak-ibus-local.xml"
+            INPUT "${CMAKE_CURRENT_BINARY_DIR}/clak-ibus-local.xml.in"
+        )
+        install(TARGETS ibus-engine-clak DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/clak-ibus.xml"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component"
+            RENAME "clak.xml"
+        )
+    else()
+        message(STATUS "ibus-1.0 / glib-2.0 not found; skipping ibus-engine-clak")
+    endif()
+endif()
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/data/clak-addon.conf.in"
@@ -313,6 +366,16 @@ if(TARGET clak_cli_build)
         VERBATIM
     )
     add_dependencies(install-user clak_cli_build)
+endif()
+if(TARGET ibus-engine-clak)
+    add_custom_command(TARGET install-user POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$ENV{HOME}/.local/bin"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$ENV{HOME}/.local/share/ibus/component"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:ibus-engine-clak>" "$ENV{HOME}/.local/bin/ibus-engine-clak"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_BINARY_DIR}/clak-ibus-local.xml" "$ENV{HOME}/.local/share/ibus/component/clak.xml"
+        VERBATIM
+    )
+    add_dependencies(install-user ibus-engine-clak)
 endif()
 
 include(CTest)

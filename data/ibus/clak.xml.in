@@ -1,0 +1,25 @@
+<component>
+    <name>org.freedesktop.IBus.Clak</name>
+    <description>Vietnamese input method Clak (Telex, VNI, VIQR)</description>
+    <exec>@CLAK_IBUS_EXEC@</exec>
+    <version>@PROJECT_VERSION@</version>
+    <author>Clak Contributors</author>
+    <license>GPL-3.0-or-later</license>
+    <homepage>https://github.com/versenilvis/ClakIME</homepage>
+    <textdomain>clak</textdomain>
+    <engines>
+        <engine>
+            <name>clak</name>
+            <language>vi</language>
+            <license>GPL-3.0-or-later</license>
+            <author>Clak Contributors</author>
+            <layout>us</layout>
+            <longname>Clak Vietnamese</longname>
+            <description>Fast and stable Vietnamese input method for Linux</description>
+            <rank>99</rank>
+            <symbol>VI</symbol>
+            <icon>org.fcitx.Fcitx5.clak</icon>
+            <setup>@CLAK_GUI_EXEC@</setup>
+        </engine>
+    </engines>
+</component>
