@@ -8,9 +8,9 @@ pub use checks::autostart::{
     AutostartStatus,
 };
 pub use checks::compatibility::{
-    check_jetbrains, check_kde, check_profile, check_wps, fix_fcitx5_profile,
-    fix_jetbrains_compatibility, fix_kde_virtual_keyboard, fix_wps_compatibility,
-    restart_fcitx5_daemon, JetBrainsStatus, KdeStatus, ProfileStatus, WpsStatus,
+    check_ibus, check_jetbrains, check_kde, check_profile, check_wps, fix_fcitx5_profile,
+    fix_ibus_profile, fix_jetbrains_compatibility, fix_kde_virtual_keyboard, fix_wps_compatibility,
+    restart_fcitx5_daemon, IbusStatus, JetBrainsStatus, KdeStatus, ProfileStatus, WpsStatus,
 };
 pub use checks::config::{check_config, ConfigStatus};
 pub use checks::conflicts::{check_conflicts, AppConflict};
@@ -58,6 +58,8 @@ pub struct DiagnosticReport {
     pub wps: WpsStatus,
     pub jetbrains: JetBrainsStatus,
     pub kde: KdeStatus,
+    #[serde(default)]
+    pub ibus: IbusStatus,
     pub display: DisplayEnvironment,
     pub latency: LatencyBenchmark,
     pub pacing: PacingRecommendation,
@@ -95,6 +97,7 @@ pub fn run_diagnostics() -> DiagnosticReport {
     let wps = check_wps();
     let jetbrains = check_jetbrains();
     let kde = check_kde();
+    let ibus = check_ibus();
 
     let mut issues = Vec::new();
     let mut warnings = Vec::new();
@@ -400,6 +403,25 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
+    if ibus.installed && (ibus.ibus_daemon_running || !daemon.fcitx5_running) {
+        if !ibus.component_xml_found || !ibus.clak_in_engine_list {
+            issues.push(DiagnosticIssue {
+                title: "IBus chưa nhận diện được Clak".to_string(),
+                message: "Chưa tìm thấy component clak.xml hoặc ibus list-engine chưa có clak"
+                    .to_string(),
+                fix_command: Some("clak doctor --fix".to_string()),
+            });
+        } else if !ibus.clak_in_sources {
+            warnings.push(DiagnosticWarning {
+                title: "Chưa thêm Clak vào danh sách bộ gõ IBus".to_string(),
+                message:
+                    "Clak đã có trong IBus nhưng chưa được thêm vào Input Sources / preload-engines"
+                        .to_string(),
+                fix_command: Some("clak doctor --fix".to_string()),
+            });
+        }
+    }
+
     DiagnosticReport {
         system,
         permissions,
@@ -413,6 +435,7 @@ pub fn run_diagnostics() -> DiagnosticReport {
         wps,
         jetbrains,
         kde,
+        ibus,
         display,
         latency,
         pacing,
@@ -505,6 +528,17 @@ pub fn auto_fix_all(include_permissions: bool) -> AutoFixSummary {
         match fix_fcitx5_profile() {
             Ok(_) => summary.profile_fixed = true,
             Err(e) => summary.errors.push(format!("Lỗi cấu hình profile: {}", e)),
+        }
+    }
+
+    // 1b. Setup IBus profile if IBus is active (or Fcitx5 is not running)
+    if pre_report.ibus.installed
+        && (pre_report.ibus.ibus_daemon_running || !pre_report.daemon.fcitx5_running)
+        && (!pre_report.ibus.clak_in_sources || !pre_report.ibus.clak_in_engine_list)
+    {
+        match fix_ibus_profile() {
+            Ok(_) => summary.profile_fixed = true,
+            Err(e) => summary.errors.push(format!("Lỗi cấu hình IBus: {}", e)),
         }
     }
 

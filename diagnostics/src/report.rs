@@ -328,6 +328,22 @@ pub fn format_markdown(report: &DiagnosticReport) -> String {
             }
         ));
     }
+    if report.ibus.installed || report.ibus.ibus_daemon_running {
+        out.push_str(&format!(
+            "- IBus Frontend: {}\n",
+            if !report.ibus.installed {
+                "ibus-daemon đang chạy nhưng chưa cài ibus-engine-clak"
+            } else if !report.ibus.clak_in_engine_list {
+                "Đã cài ibus-engine-clak nhưng IBus chưa nạp clak.xml (cần ibus write-cache / restart ibus)"
+            } else if report.ibus.is_active_engine {
+                "Đã nạp và đang là bộ gõ IBus hiện tại (OK)"
+            } else if report.ibus.clak_in_sources {
+                "Đã có trong IBus Input Sources (OK)"
+            } else {
+                "Đã có trong ibus list-engine nhưng chưa thêm vào Input Sources"
+            }
+        ));
+    }
     out.push('\n');
 
     if !report.conflicts.is_empty() {

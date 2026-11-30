@@ -37,6 +37,16 @@ pub struct KdeStatus {
     pub explanation: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IbusStatus {
+    pub installed: bool,
+    pub component_xml_found: bool,
+    pub ibus_daemon_running: bool,
+    pub clak_in_engine_list: bool,
+    pub clak_in_sources: bool,
+    pub is_active_engine: bool,
+}
+
 // inspect fcitx5 profile configuration for clak presence
 pub fn check_profile() -> ProfileStatus {
     let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
@@ -1114,4 +1124,218 @@ pub fn fix_kde_virtual_keyboard() -> Result<(), String> {
     restart_fcitx5_daemon();
 
     Ok(())
+}
+
+fn is_gnome_session() -> bool {
+    env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_uppercase()
+        .contains("GNOME")
+}
+
+fn gsettings_get(schema: &str, key: &str) -> Option<String> {
+    let out = Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+pub fn append_gnome_source(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.contains("('ibus', 'clak')") {
+        return None;
+    }
+    if trimmed.ends_with("[]") {
+        return Some("[('ibus', 'clak')]".to_string());
+    }
+    if let Some(idx) = trimmed.rfind(']') {
+        let inner = trimmed[..idx].trim_end();
+        if inner.ends_with('[') {
+            return Some("[('ibus', 'clak')]".to_string());
+        }
+        return Some(format!("{}, ('ibus', 'clak')]", inner));
+    }
+    None
+}
+
+pub fn append_ibus_preload(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.contains("'clak'") {
+        return None;
+    }
+    if trimmed.ends_with("[]") {
+        return Some("['clak']".to_string());
+    }
+    if let Some(idx) = trimmed.rfind(']') {
+        let inner = trimmed[..idx].trim_end();
+        if inner.ends_with('[') {
+            return Some("['clak']".to_string());
+        }
+        return Some(format!("{}, 'clak']", inner));
+    }
+    None
+}
+
+pub fn check_ibus() -> IbusStatus {
+    let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let installed = Path::new("/usr/bin/ibus-engine-clak").exists()
+        || Path::new("/usr/local/bin/ibus-engine-clak").exists()
+        || PathBuf::from(&home)
+            .join(".local/bin/ibus-engine-clak")
+            .exists();
+
+    let component_xml_found = Path::new("/usr/share/ibus/component/clak.xml").exists()
+        || PathBuf::from(&home)
+            .join(".local/share/ibus/component/clak.xml")
+            .exists();
+
+    let ibus_daemon_running = Command::new("pgrep")
+        .args(["-x", "ibus-daemon"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let clak_in_engine_list = if ibus_daemon_running {
+        Command::new("ibus")
+            .arg("list-engine")
+            .output()
+            .map(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .any(|l| l.trim_start().starts_with("clak "))
+            })
+            .unwrap_or(false)
+    } else {
+        component_xml_found
+    };
+
+    let clak_in_sources = if is_gnome_session() {
+        gsettings_get("org.gnome.desktop.input-sources", "sources")
+            .map(|s| s.contains("('ibus', 'clak')"))
+            .unwrap_or(false)
+    } else {
+        gsettings_get("org.freedesktop.ibus.general", "preload-engines")
+            .map(|s| s.contains("'clak'"))
+            .unwrap_or(false)
+    };
+
+    let is_active_engine = if ibus_daemon_running {
+        Command::new("ibus")
+            .arg("engine")
+            .output()
+            .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "clak")
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    IbusStatus {
+        installed,
+        component_xml_found,
+        ibus_daemon_running,
+        clak_in_engine_list,
+        clak_in_sources,
+        is_active_engine,
+    }
+}
+
+pub fn fix_ibus_profile() -> Result<(), String> {
+    let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let local_comp = PathBuf::from(&home).join(".local/share/ibus/component");
+    let mut cache_cmd = Command::new("ibus");
+    cache_cmd.arg("write-cache");
+    if local_comp.exists() {
+        cache_cmd.env(
+            "IBUS_COMPONENT_PATH",
+            format!("/usr/share/ibus/component:{}", local_comp.display()),
+        );
+    }
+    let _ = cache_cmd.status();
+
+    if is_gnome_session() {
+        if let Some(raw) = gsettings_get("org.gnome.desktop.input-sources", "sources") {
+            if let Some(updated) = append_gnome_source(&raw) {
+                let status = Command::new("gsettings")
+                    .args([
+                        "set",
+                        "org.gnome.desktop.input-sources",
+                        "sources",
+                        &updated,
+                    ])
+                    .status()
+                    .map_err(|e| format!("gsettings failed: {}", e))?;
+                if !status.success() {
+                    return Err(
+                        "không thể thêm ('ibus', 'clak') vào org.gnome.desktop.input-sources"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    } else if let Some(raw) = gsettings_get("org.freedesktop.ibus.general", "preload-engines") {
+        if let Some(updated) = append_ibus_preload(&raw) {
+            let status = Command::new("gsettings")
+                .args([
+                    "set",
+                    "org.freedesktop.ibus.general",
+                    "preload-engines",
+                    &updated,
+                ])
+                .status()
+                .map_err(|e| format!("gsettings failed: {}", e))?;
+            if !status.success() {
+                return Err(
+                    "không thể thêm 'clak' vào org.freedesktop.ibus.general preload-engines"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    let running = Command::new("pgrep")
+        .args(["-x", "ibus-daemon"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if running {
+        let _ = Command::new("ibus").args(["engine", "clak"]).status();
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod ibus_tests {
+    use super::*;
+
+    #[test]
+    fn test_append_gnome_source() {
+        assert_eq!(
+            append_gnome_source("[('xkb', 'us')]"),
+            Some("[('xkb', 'us'), ('ibus', 'clak')]".to_string())
+        );
+        assert_eq!(
+            append_gnome_source("@a(ss) []"),
+            Some("[('ibus', 'clak')]".to_string())
+        );
+        assert_eq!(
+            append_gnome_source("[('xkb', 'us'), ('ibus', 'clak')]"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_append_ibus_preload() {
+        assert_eq!(
+            append_ibus_preload("['xkb:us::eng']"),
+            Some("['xkb:us::eng', 'clak']".to_string())
+        );
+        assert_eq!(append_ibus_preload("@as []"), Some("['clak']".to_string()));
+        assert_eq!(append_ibus_preload("['xkb:us::eng', 'clak']"), None);
+    }
 }
