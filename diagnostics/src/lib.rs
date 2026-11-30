@@ -44,8 +44,83 @@ pub struct DiagnosticWarning {
     pub fix_command: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ActiveFrontend {
+    #[default]
+    Fcitx5,
+    IBus,
+}
+
+impl ActiveFrontend {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ActiveFrontend::Fcitx5 => "Fcitx5",
+            ActiveFrontend::IBus => "IBus",
+        }
+    }
+}
+
+pub fn read_last_frontend() -> Option<String> {
+    let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        format!("{}/.local/share", home)
+    });
+    let path = std::path::PathBuf::from(base).join("clak/last_frontend");
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s == "fcitx5" || s == "ibus")
+}
+
+pub fn detect_active_frontend_with(
+    fcitx5_running: bool,
+    ibus_running: bool,
+    env: &EnvironmentStatus,
+    last_frontend: Option<&str>,
+) -> ActiveFrontend {
+    if fcitx5_running && !ibus_running {
+        return ActiveFrontend::Fcitx5;
+    }
+    if ibus_running && !fcitx5_running {
+        return ActiveFrontend::IBus;
+    }
+
+    match last_frontend {
+        Some("ibus") => return ActiveFrontend::IBus,
+        Some("fcitx5") => return ActiveFrontend::Fcitx5,
+        _ => {}
+    }
+
+    let env_ibus = env
+        .xmodifiers
+        .as_deref()
+        .is_some_and(|x| x.contains("ibus"))
+        || env.qt_im_module.as_deref() == Some("ibus")
+        || env.gtk_im_module.as_deref() == Some("ibus");
+    let env_fcitx = env
+        .xmodifiers
+        .as_deref()
+        .is_some_and(|x| x.contains("fcitx"))
+        || env
+            .qt_im_module
+            .as_deref()
+            .is_some_and(|x| x.contains("fcitx"))
+        || env
+            .gtk_im_module
+            .as_deref()
+            .is_some_and(|x| x.contains("fcitx"));
+
+    if env_ibus && !env_fcitx {
+        ActiveFrontend::IBus
+    } else {
+        ActiveFrontend::Fcitx5
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagnosticReport {
+    #[serde(default)]
+    pub active_frontend: ActiveFrontend,
     pub system: SystemInfo,
     pub permissions: PermissionChecks,
     pub daemon: DaemonStatus,
@@ -83,6 +158,10 @@ impl DiagnosticReport {
 
 // purely read-only diagnostics execution with zero side-effects
 pub fn run_diagnostics() -> DiagnosticReport {
+    run_diagnostics_for(None)
+}
+
+pub fn run_diagnostics_for(override_frontend: Option<ActiveFrontend>) -> DiagnosticReport {
     let system = check_system();
     let permissions = check_permissions();
     let daemon = check_daemon();
@@ -91,13 +170,22 @@ pub fn run_diagnostics() -> DiagnosticReport {
     let autostart = check_autostart();
     let environment = check_environment();
     let frontends = check_frontends();
-    let conflicts = check_conflicts();
     let sandbox = check_sandbox_status();
     let profile = check_profile();
     let wps = check_wps();
     let jetbrains = check_jetbrains();
     let kde = check_kde();
     let ibus = check_ibus();
+    let last_frontend = read_last_frontend();
+    let active_frontend = override_frontend.unwrap_or_else(|| {
+        detect_active_frontend_with(
+            daemon.fcitx5_running,
+            ibus.ibus_daemon_running,
+            &environment,
+            last_frontend.as_deref(),
+        )
+    });
+    let conflicts = check_conflicts(active_frontend);
 
     let mut issues = Vec::new();
     let mut warnings = Vec::new();
@@ -127,30 +215,32 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
-    if !profile.clak_in_profile {
-        issues.push(DiagnosticIssue {
-            title: "Chưa thêm Clak vào Fcitx5".to_string(),
-            message: "Clak chưa được thêm vào danh sách bộ gõ trong ~/.config/fcitx5/profile"
-                .to_string(),
-            fix_command: Some(
-                "Bấm nút 'Kích hoạt 1-Click' trên thanh thông báo hoặc chạy clak doctor"
+    if active_frontend == ActiveFrontend::Fcitx5 {
+        if !profile.clak_in_profile {
+            issues.push(DiagnosticIssue {
+                title: "Chưa thêm Clak vào Fcitx5".to_string(),
+                message: "Clak chưa được thêm vào danh sách bộ gõ trong ~/.config/fcitx5/profile"
                     .to_string(),
-            ),
-        });
-    } else if !profile.is_default_im {
-        warnings.push(DiagnosticWarning {
-            title: "Chưa đặt Clak làm mặc định".to_string(),
-            message: "Clak đã có trong danh sách nhưng DefaultIM chưa phải là clak".to_string(),
-            fix_command: Some("Đặt DefaultIM=clak trong ~/.config/fcitx5/profile".to_string()),
-        });
-    }
+                fix_command: Some(
+                    "Bấm nút 'Kích hoạt 1-Click' trên thanh thông báo hoặc chạy clak doctor"
+                        .to_string(),
+                ),
+            });
+        } else if !profile.is_default_im {
+            warnings.push(DiagnosticWarning {
+                title: "Chưa đặt Clak làm mặc định".to_string(),
+                message: "Clak đã có trong danh sách nhưng DefaultIM chưa phải là clak".to_string(),
+                fix_command: Some("Đặt DefaultIM=clak trong ~/.config/fcitx5/profile".to_string()),
+            });
+        }
 
-    if wps.installed && !wps.configured {
-        warnings.push(DiagnosticWarning {
-            title: "WPS Office chưa tối ưu".to_string(),
-            message: "WPS Office chạy Qt5 nội bộ trên XWayland cần biến QT_IM_MODULE=fcitx để không bị nuốt dấu".to_string(),
-            fix_command: Some("Bấm nút 'Tối ưu hóa WPS Office' trong Tab Bác sĩ".to_string()),
-        });
+        if wps.installed && !wps.configured {
+            warnings.push(DiagnosticWarning {
+                title: "WPS Office chưa tối ưu".to_string(),
+                message: "WPS Office chạy Qt5 nội bộ trên XWayland cần biến QT_IM_MODULE=fcitx để không bị nuốt dấu".to_string(),
+                fix_command: Some("Bấm nút 'Tối ưu hóa WPS Office' trong Tab Bác sĩ".to_string()),
+            });
+        }
     }
 
     if jetbrains.installed && !jetbrains.unconfigured_ides.is_empty() {
@@ -161,133 +251,171 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
-    if kde.is_kde && !kde.virtual_keyboard_configured {
-        warnings.push(DiagnosticWarning {
-            title: "KDE Plasma chưa đặt VirtualKeyboard cho Fcitx5".to_string(),
-            message: "KWin Wayland cần đặt VirtualKeyboard thành Fcitx5 để bộ gõ hiển thị khung popup và hoạt động chính xác".to_string(),
-            fix_command: Some("kwriteconfig6 --file kwinrc --group Wayland --key InputMethod /usr/share/applications/org.fcitx.Fcitx5.desktop hoặc chạy clak doctor --fix".to_string()),
-        });
+    if active_frontend == ActiveFrontend::Fcitx5 {
+        if kde.is_kde && !kde.virtual_keyboard_configured {
+            warnings.push(DiagnosticWarning {
+                title: "KDE Plasma chưa đặt VirtualKeyboard cho Fcitx5".to_string(),
+                message: "KWin Wayland cần đặt VirtualKeyboard thành Fcitx5 để bộ gõ hiển thị khung popup và hoạt động chính xác".to_string(),
+                fix_command: Some("kwriteconfig6 --file kwinrc --group Wayland --key InputMethod /usr/share/applications/org.fcitx.Fcitx5.desktop hoặc chạy clak doctor --fix".to_string()),
+            });
+        }
+
+        if !daemon.fcitx5_running {
+            issues.push(DiagnosticIssue {
+                title: "Fcitx5 chưa chạy".to_string(),
+                message: "Tiến trình Fcitx5 daemon chưa khởi chạy trong session hiện tại"
+                    .to_string(),
+                fix_command: Some("fcitx5 -d".to_string()),
+            });
+        } else {
+            if let Some(ref im) = daemon.current_im {
+                if im != "clak" {
+                    warnings.push(DiagnosticWarning {
+                        title: "Chưa chọn bộ gõ Clak".to_string(),
+                        message: format!("Bộ gõ đang kích hoạt là '{}', chưa chuyển sang Clak", im),
+                        fix_command: Some("fcitx5-remote -s clak".to_string()),
+                    });
+                }
+            }
+
+            if !memory.clak_loaded {
+                issues.push(DiagnosticIssue {
+                    title: "Chưa nạp libclak.so".to_string(),
+                    message: "Fcitx5 chưa nạp thư viện libclak.so vào tiến trình".to_string(),
+                    fix_command: Some("Đảm bảo addon đã được cài vào ~/.local/lib/fcitx5 hoặc /usr/lib/fcitx5 và khởi động lại: fcitx5 -r -d".to_string()),
+                });
+            } else if memory.is_deleted_inode {
+                warnings.push(DiagnosticWarning {
+                    title: "Thư viện cũ trong RAM".to_string(),
+                    message: "Fcitx5 đang giữ inode cũ của libclak.so trong RAM sau khi build/cài đè file mới".to_string(),
+                    fix_command: Some("fcitx5 -r -d".to_string()),
+                });
+            }
+        }
+    } else {
+        if !ibus.installed || !ibus.component_xml_found {
+            issues.push(DiagnosticIssue {
+                title: "Chưa cài Clak cho IBus".to_string(),
+                message: "Thiếu ibus-engine-clak hoặc khai báo component clak.xml".to_string(),
+                fix_command: Some("bash scripts/install.sh --ibus".to_string()),
+            });
+        } else if !ibus.ibus_daemon_running {
+            issues.push(DiagnosticIssue {
+                title: "IBus chưa chạy".to_string(),
+                message: "Tiến trình ibus-daemon chưa khởi chạy trong session hiện tại".to_string(),
+                fix_command: Some("ibus-daemon -drx".to_string()),
+            });
+        } else {
+            if !ibus.clak_in_engine_list {
+                issues.push(DiagnosticIssue {
+                    title: "IBus chưa nạp component Clak".to_string(),
+                    message: "clak.xml đã cài nhưng chưa xuất hiện trong ibus list-engine"
+                        .to_string(),
+                    fix_command: Some(
+                        "IBUS_COMPONENT_PATH=$HOME/.local/share/ibus/component:/usr/share/ibus/component ibus-daemon -drx -t refresh".to_string(),
+                    ),
+                });
+            }
+            if !ibus.clak_in_sources {
+                warnings.push(DiagnosticWarning {
+                    title: "Chưa thêm Clak vào Input Sources".to_string(),
+                    message: "Clak đã sẵn sàng trong IBus nhưng chưa được thêm vào danh sách bộ gõ của desktop"
+                        .to_string(),
+                    fix_command: Some("clak doctor --fix".to_string()),
+                });
+            }
+        }
     }
 
-    if !daemon.fcitx5_running {
-        issues.push(DiagnosticIssue {
-            title: "Fcitx5 chưa chạy".to_string(),
-            message: "Tiến trình Fcitx5 daemon chưa khởi chạy trong session hiện tại".to_string(),
-            fix_command: Some("fcitx5 -d".to_string()),
-        });
-    } else {
-        if let Some(ref im) = daemon.current_im {
-            if im != "clak" {
+    if active_frontend == ActiveFrontend::Fcitx5 {
+        if !autostart.is_enabled {
+            warnings.push(DiagnosticWarning {
+                title: "Chưa bật khởi động cùng hệ thống".to_string(),
+                message: "Chưa kích hoạt tự động chạy Clak khi đăng nhập vào hệ thống".to_string(),
+                fix_command: Some("clak autostart --enable".to_string()),
+            });
+        }
+
+        // validate environment variables for Fcitx5
+        let is_wayland = std::env::var("WAYLAND_DISPLAY").is_ok()
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|s| s == "wayland")
+                .unwrap_or(false);
+        if let Some(ref gtk_im) = environment.gtk_im_module {
+            if gtk_im == "ibus" {
+                issues.push(DiagnosticIssue {
+                    title: "GTK_IM_MODULE xung đột với IBus".to_string(),
+                    message: "GTK_IM_MODULE đang được đặt là 'ibus', khiến ứng dụng GTK bỏ qua Fcitx5 và gây nuốt chữ".to_string(),
+                    fix_command: Some("Xóa dòng GTK_IM_MODULE trong ~/.config/environment.d/99-clak-im.conf hoặc ~/.profile".to_string()),
+                });
+            } else if is_wayland && (gtk_im == "fcitx" || gtk_im == "fcitx5") {
                 warnings.push(DiagnosticWarning {
-                    title: "Chưa chọn bộ gõ Clak".to_string(),
-                    message: format!("Bộ gõ đang kích hoạt là '{}', chưa chuyển sang Clak", im),
-                    fix_command: Some("fcitx5-remote -s clak".to_string()),
+                    title: "GTK_IM_MODULE được đặt trên Wayland".to_string(),
+                    message: "GTK_IM_MODULE=fcitx chạy qua DBus bất đồng bộ, có thể gây chèn thừa ký tự khi gõ nhanh. Trên Wayland nên để trống để GTK dùng giao thức text-input-v3 gốc".to_string(),
+                    fix_command: Some("Xóa biến GTK_IM_MODULE khỏi môi trường (ví dụ trong ~/.config/environment.d/ hoặc ~/.pam_environment)".to_string()),
+                });
+            }
+        }
+        if let Some(ref qt_im) = environment.qt_im_module {
+            if qt_im == "ibus" {
+                let (msg, fix) = if environment.env_file_exists {
+                    (
+                        "QT_IM_MODULE trong phiên hiện tại đang nhận từ IBus. File 99-clak-im.conf đã có sẵn, cần đăng xuất và đăng nhập lại để GNOME nạp mới".to_string(),
+                        "Đăng xuất và đăng nhập lại phiên làm việc (hoặc khởi động lại máy)".to_string(),
+                    )
+                } else {
+                    (
+                        "QT_IM_MODULE đang được đặt là 'ibus', khiến ứng dụng Qt bỏ qua Fcitx5"
+                            .to_string(),
+                        "Đổi QT_IM_MODULE=fcitx trong ~/.config/environment.d/99-clak-im.conf"
+                            .to_string(),
+                    )
+                };
+                issues.push(DiagnosticIssue {
+                    title: "QT_IM_MODULE xung đột với IBus".to_string(),
+                    message: msg,
+                    fix_command: Some(fix),
+                });
+            }
+        }
+        if let Some(ref xmod) = environment.xmodifiers {
+            if xmod.contains("ibus") {
+                let fix = if environment.env_file_exists {
+                    "Đăng xuất và đăng nhập lại phiên làm việc (hoặc khởi động lại máy)".to_string()
+                } else {
+                    "export XMODIFIERS=@im=fcitx".to_string()
+                };
+                warnings.push(DiagnosticWarning {
+                    title: "XMODIFIERS xung đột với IBus".to_string(),
+                    message: format!("XMODIFIERS đang là '{}', cần đổi thành '@im=fcitx'", xmod),
+                    fix_command: Some(fix),
                 });
             }
         }
 
-        if !memory.clak_loaded {
-            issues.push(DiagnosticIssue {
-                title: "Chưa nạp libclak.so".to_string(),
-                message: "Fcitx5 chưa nạp thư viện libclak.so vào tiến trình".to_string(),
-                fix_command: Some("Đảm bảo addon đã được cài vào ~/.local/lib/fcitx5 hoặc /usr/lib/fcitx5 và khởi động lại: fcitx5 -r -d".to_string()),
-            });
-        } else if memory.is_deleted_inode {
+        if !environment.env_file_exists {
             warnings.push(DiagnosticWarning {
-                title: "Thư viện cũ trong RAM".to_string(),
-                message: "Fcitx5 đang giữ inode cũ của libclak.so trong RAM sau khi build/cài đè file mới".to_string(),
-                fix_command: Some("fcitx5 -r -d".to_string()),
+                title: "Chưa cấu hình 99-clak-im.conf".to_string(),
+                message: "Chưa tìm thấy file ~/.config/environment.d/99-clak-im.conf được sinh bởi trình cài đặt".to_string(),
+                fix_command: Some("Chạy bash scripts/install.sh để cấu hình biến môi trường tự động".to_string()),
             });
         }
-    }
 
-    if !autostart.is_enabled {
-        warnings.push(DiagnosticWarning {
-            title: "Chưa bật khởi động cùng hệ thống".to_string(),
-            message: "Chưa kích hoạt tự động chạy Clak khi đăng nhập vào hệ thống".to_string(),
-            fix_command: Some("clak autostart --enable".to_string()),
-        });
-    }
-
-    // validate environment variables
-    let is_wayland = std::env::var("WAYLAND_DISPLAY").is_ok()
-        || std::env::var("XDG_SESSION_TYPE")
-            .map(|s| s == "wayland")
-            .unwrap_or(false);
-    if let Some(ref gtk_im) = environment.gtk_im_module {
-        if gtk_im == "ibus" {
-            issues.push(DiagnosticIssue {
-                title: "GTK_IM_MODULE xung đột với IBus".to_string(),
-                message: "GTK_IM_MODULE đang được đặt là 'ibus', khiến ứng dụng GTK bỏ qua Fcitx5 và gây nuốt chữ".to_string(),
-                fix_command: Some("Xóa dòng GTK_IM_MODULE trong ~/.config/environment.d/99-clak-im.conf hoặc ~/.profile".to_string()),
-            });
-        } else if is_wayland && (gtk_im == "fcitx" || gtk_im == "fcitx5") {
+        // check frontend packages
+        if !frontends.gtk3 && !frontends.gtk4 {
             warnings.push(DiagnosticWarning {
-                title: "GTK_IM_MODULE được đặt trên Wayland".to_string(),
-                message: "GTK_IM_MODULE=fcitx chạy qua DBus bất đồng bộ, có thể gây chèn thừa ký tự khi gõ nhanh. Trên Wayland nên để trống để GTK dùng giao thức text-input-v3 gốc".to_string(),
-                fix_command: Some("Xóa biến GTK_IM_MODULE khỏi môi trường (ví dụ trong ~/.config/environment.d/ hoặc ~/.pam_environment)".to_string()),
+                title: "Thiếu module Fcitx5 Frontend GTK".to_string(),
+                message: "Chưa tìm thấy thư viện im-fcitx5 cho GTK3/GTK4. Các ứng dụng GTK có thể fallback về XIM và nuốt chữ khi gõ nhanh".to_string(),
+                fix_command: Some("Cài đặt frontend GTK: Ubuntu/Debian: sudo apt install fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 | Arch: sudo pacman -S fcitx5-gtk".to_string()),
             });
         }
-    }
-    if let Some(ref qt_im) = environment.qt_im_module {
-        if qt_im == "ibus" {
-            let (msg, fix) = if environment.env_file_exists {
-                (
-                    "QT_IM_MODULE trong phiên hiện tại đang nhận từ IBus. File 99-clak-im.conf đã có sẵn, cần đăng xuất và đăng nhập lại để GNOME nạp mới".to_string(),
-                    "Đăng xuất và đăng nhập lại phiên làm việc (hoặc khởi động lại máy)".to_string(),
-                )
-            } else {
-                (
-                    "QT_IM_MODULE đang được đặt là 'ibus', khiến ứng dụng Qt bỏ qua Fcitx5"
-                        .to_string(),
-                    "Đổi QT_IM_MODULE=fcitx trong ~/.config/environment.d/99-clak-im.conf"
-                        .to_string(),
-                )
-            };
-            issues.push(DiagnosticIssue {
-                title: "QT_IM_MODULE xung đột với IBus".to_string(),
-                message: msg,
-                fix_command: Some(fix),
-            });
-        }
-    }
-    if let Some(ref xmod) = environment.xmodifiers {
-        if xmod.contains("ibus") {
-            let fix = if environment.env_file_exists {
-                "Đăng xuất và đăng nhập lại phiên làm việc (hoặc khởi động lại máy)".to_string()
-            } else {
-                "export XMODIFIERS=@im=fcitx".to_string()
-            };
+        if !frontends.qt5 && !frontends.qt6 {
             warnings.push(DiagnosticWarning {
-                title: "XMODIFIERS xung đột với IBus".to_string(),
-                message: format!("XMODIFIERS đang là '{}', cần đổi thành '@im=fcitx'", xmod),
-                fix_command: Some(fix),
+                title: "Thiếu module Fcitx5 Frontend Qt".to_string(),
+                message: "Chưa tìm thấy plugin fcitx5platforminputcontext cho Qt5/Qt6".to_string(),
+                fix_command: Some("Cài đặt frontend Qt: Ubuntu/Debian: sudo apt install fcitx5-frontend-qt5 fcitx5-frontend-qt6 | Arch: sudo pacman -S fcitx5-qt".to_string()),
             });
         }
-    }
-
-    if !environment.env_file_exists {
-        warnings.push(DiagnosticWarning {
-            title: "Chưa cấu hình 99-clak-im.conf".to_string(),
-            message: "Chưa tìm thấy file ~/.config/environment.d/99-clak-im.conf được sinh bởi trình cài đặt".to_string(),
-            fix_command: Some("Chạy bash scripts/install.sh để cấu hình biến môi trường tự động".to_string()),
-        });
-    }
-
-    // check frontend packages
-    if !frontends.gtk3 && !frontends.gtk4 {
-        warnings.push(DiagnosticWarning {
-            title: "Thiếu module Fcitx5 Frontend GTK".to_string(),
-            message: "Chưa tìm thấy thư viện im-fcitx5 cho GTK3/GTK4. Các ứng dụng GTK có thể fallback về XIM và nuốt chữ khi gõ nhanh".to_string(),
-            fix_command: Some("Cài đặt frontend GTK: Ubuntu/Debian: sudo apt install fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 | Arch: sudo pacman -S fcitx5-gtk".to_string()),
-        });
-    }
-    if !frontends.qt5 && !frontends.qt6 {
-        warnings.push(DiagnosticWarning {
-            title: "Thiếu module Fcitx5 Frontend Qt".to_string(),
-            message: "Chưa tìm thấy plugin fcitx5platforminputcontext cho Qt5/Qt6".to_string(),
-            fix_command: Some("Cài đặt frontend Qt: Ubuntu/Debian: sudo apt install fcitx5-frontend-qt5 fcitx5-frontend-qt6 | Arch: sudo pacman -S fcitx5-qt".to_string()),
-        });
     }
 
     for conf in &conflicts {
@@ -298,7 +426,7 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
-    if !sandbox.ibus_systemd_respawn_units.is_empty() {
+    if active_frontend == ActiveFrontend::Fcitx5 && !sandbox.ibus_systemd_respawn_units.is_empty() {
         let units = sandbox.ibus_systemd_respawn_units.join(", ");
         warnings.push(DiagnosticWarning {
             title: "IBus systemd/D-Bus có nguy cơ tự khởi động lại".to_string(),
@@ -312,10 +440,11 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
-    if environment
-        .sdl_im_module
-        .as_deref()
-        .is_some_and(|v| v.contains("ibus"))
+    if active_frontend == ActiveFrontend::Fcitx5
+        && environment
+            .sdl_im_module
+            .as_deref()
+            .is_some_and(|v| v.contains("ibus"))
     {
         warnings.push(DiagnosticWarning {
             title: "SDL_IM_MODULE đang trỏ tới ibus".to_string(),
@@ -324,10 +453,11 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
-    if environment
-        .glfw_im_module
-        .as_deref()
-        .is_some_and(|v| v.contains("ibus"))
+    if active_frontend == ActiveFrontend::Fcitx5
+        && environment
+            .glfw_im_module
+            .as_deref()
+            .is_some_and(|v| v.contains("ibus"))
     {
         warnings.push(DiagnosticWarning {
             title: "GLFW_IM_MODULE đang trỏ tới ibus".to_string(),
@@ -403,26 +533,8 @@ pub fn run_diagnostics() -> DiagnosticReport {
         });
     }
 
-    if ibus.installed && (ibus.ibus_daemon_running || !daemon.fcitx5_running) {
-        if !ibus.component_xml_found || !ibus.clak_in_engine_list {
-            issues.push(DiagnosticIssue {
-                title: "IBus chưa nhận diện được Clak".to_string(),
-                message: "Chưa tìm thấy component clak.xml hoặc ibus list-engine chưa có clak"
-                    .to_string(),
-                fix_command: Some("clak doctor --fix".to_string()),
-            });
-        } else if !ibus.clak_in_sources {
-            warnings.push(DiagnosticWarning {
-                title: "Chưa thêm Clak vào danh sách bộ gõ IBus".to_string(),
-                message:
-                    "Clak đã có trong IBus nhưng chưa được thêm vào Input Sources / preload-engines"
-                        .to_string(),
-                fix_command: Some("clak doctor --fix".to_string()),
-            });
-        }
-    }
-
     DiagnosticReport {
+        active_frontend,
         system,
         permissions,
         daemon,
@@ -523,85 +635,79 @@ pub fn auto_fix_all(include_permissions: bool) -> AutoFixSummary {
     let mut summary = AutoFixSummary::default();
     let pre_report = run_diagnostics();
 
-    // 1. Setup profile if not configured
-    if !pre_report.profile.clak_in_profile || !pre_report.profile.is_default_im {
-        match fix_fcitx5_profile() {
-            Ok(_) => summary.profile_fixed = true,
-            Err(e) => summary.errors.push(format!("Lỗi cấu hình profile: {}", e)),
+    // 1. Setup profile & daemon fixes for the active frontend
+    if pre_report.active_frontend == ActiveFrontend::Fcitx5 {
+        if !pre_report.profile.clak_in_profile || !pre_report.profile.is_default_im {
+            match fix_fcitx5_profile() {
+                Ok(_) => summary.profile_fixed = true,
+                Err(e) => summary.errors.push(format!("Lỗi cấu hình profile: {}", e)),
+            }
         }
-    }
 
-    // 1b. Setup IBus profile if IBus is active (or Fcitx5 is not running)
-    if pre_report.ibus.installed
-        && (pre_report.ibus.ibus_daemon_running || !pre_report.daemon.fcitx5_running)
+        if pre_report.daemon.fcitx5_running
+            && (!pre_report.memory.clak_loaded || pre_report.memory.is_deleted_inode)
+        {
+            if restart_fcitx5_daemon() {
+                summary.fcitx5_restarted = true;
+            } else {
+                summary
+                    .errors
+                    .push("Khởi động lại Fcitx5 không thành công".to_string());
+            }
+        } else if pre_report.daemon.fcitx5_running
+            && pre_report.daemon.current_im.as_deref() != Some("clak")
+            && switch_to_clak()
+        {
+            summary.im_switched = true;
+        }
+
+        let has_env_conflict = pre_report.environment.gtk_im_module.as_deref() == Some("ibus")
+            || pre_report.environment.qt_im_module.as_deref() == Some("ibus")
+            || pre_report
+                .environment
+                .xmodifiers
+                .as_deref()
+                .is_some_and(|x| x.contains("ibus"))
+            || !pre_report.environment.env_file_exists;
+
+        if has_env_conflict {
+            match fix_environment_conflicts() {
+                Ok(_) => summary.env_fixed = true,
+                Err(e) => summary
+                    .errors
+                    .push(format!("Lỗi sửa xung đột môi trường: {}", e)),
+            }
+        }
+
+        if !pre_report.autostart.is_enabled {
+            match enable_autostart() {
+                Ok(_) => summary.autostart_enabled = true,
+                Err(e) => summary
+                    .errors
+                    .push(format!("Lỗi cấu hình khởi động: {}", e)),
+            }
+        }
+
+        if summary.env_fixed
+            && pre_report.daemon.fcitx5_running
+            && !summary.fcitx5_restarted
+            && restart_fcitx5_daemon()
+        {
+            summary.fcitx5_restarted = true;
+        }
+
+        if pre_report.wps.installed && !pre_report.wps.configured {
+            match fix_wps_compatibility() {
+                Ok(count) => summary.wps_patched = count,
+                Err(e) => summary.errors.push(format!("Lỗi cấu hình WPS: {}", e)),
+            }
+        }
+    } else if pre_report.ibus.installed
         && (!pre_report.ibus.clak_in_sources || !pre_report.ibus.clak_in_engine_list)
     {
         match fix_ibus_profile() {
             Ok(_) => summary.profile_fixed = true,
             Err(e) => summary.errors.push(format!("Lỗi cấu hình IBus: {}", e)),
-        }
-    }
-
-    // 2. Restart daemon if addon not loaded or deleted inode
-    if pre_report.daemon.fcitx5_running
-        && (!pre_report.memory.clak_loaded || pre_report.memory.is_deleted_inode)
-    {
-        if restart_fcitx5_daemon() {
-            summary.fcitx5_restarted = true;
-        } else {
-            summary
-                .errors
-                .push("Khởi động lại Fcitx5 không thành công".to_string());
-        }
-    } else if pre_report.daemon.fcitx5_running
-        && pre_report.daemon.current_im.as_deref() != Some("clak")
-        && switch_to_clak()
-    {
-        summary.im_switched = true;
-    }
-
-    // 3. Fix environment conflicts and configure autostart
-    let has_env_conflict = pre_report.environment.gtk_im_module.as_deref() == Some("ibus")
-        || pre_report.environment.qt_im_module.as_deref() == Some("ibus")
-        || pre_report
-            .environment
-            .xmodifiers
-            .as_deref()
-            .is_some_and(|x| x.contains("ibus"))
-        || !pre_report.environment.env_file_exists;
-
-    if has_env_conflict {
-        match fix_environment_conflicts() {
-            Ok(_) => summary.env_fixed = true,
-            Err(e) => summary
-                .errors
-                .push(format!("Lỗi sửa xung đột môi trường: {}", e)),
-        }
-    }
-
-    if !pre_report.autostart.is_enabled {
-        match enable_autostart() {
-            Ok(_) => summary.autostart_enabled = true,
-            Err(e) => summary
-                .errors
-                .push(format!("Lỗi cấu hình khởi động: {}", e)),
-        }
-    }
-
-    // restart fcitx5 if environment was repaired so newly started apps connect
-    if summary.env_fixed
-        && pre_report.daemon.fcitx5_running
-        && !summary.fcitx5_restarted
-        && restart_fcitx5_daemon()
-    {
-        summary.fcitx5_restarted = true;
-    }
-
-    // 4. Fix WPS compatibility if needed
-    if pre_report.wps.installed && !pre_report.wps.configured {
-        match fix_wps_compatibility() {
-            Ok(count) => summary.wps_patched = count,
-            Err(e) => summary.errors.push(format!("Lỗi cấu hình WPS: {}", e)),
         }
     }
 
@@ -879,7 +985,7 @@ mod tests {
         std::env::set_var("WAYLAND_DISPLAY", "wayland-1");
         std::env::set_var("GTK_IM_MODULE", "fcitx");
 
-        let report = run_diagnostics();
+        let report = run_diagnostics_for(Some(ActiveFrontend::Fcitx5));
         let has_warning = report
             .warnings
             .iter()
@@ -900,7 +1006,7 @@ mod tests {
         std::env::set_var("SDL_IM_MODULE", "ibus");
         std::env::set_var("GLFW_IM_MODULE", "ibus");
 
-        let report = run_diagnostics();
+        let report = run_diagnostics_for(Some(ActiveFrontend::Fcitx5));
         let has_sdl_warn = report
             .warnings
             .iter()
@@ -955,6 +1061,48 @@ mod tests {
         assert!(
             md.contains("GTK_IM_MODULE"),
             "markdown output must mention GTK_IM_MODULE"
+        );
+    }
+
+    #[test]
+    fn detect_active_frontend_respects_running_and_last_frontend() {
+        let empty_env = EnvironmentStatus {
+            gtk_im_module: None,
+            qt_im_module: None,
+            xmodifiers: None,
+            sdl_im_module: None,
+            glfw_im_module: None,
+            env_file_exists: false,
+            env_file_path: std::path::PathBuf::new(),
+        };
+        assert_eq!(
+            detect_active_frontend_with(true, false, &empty_env, Some("ibus")),
+            ActiveFrontend::Fcitx5
+        );
+        assert_eq!(
+            detect_active_frontend_with(false, true, &empty_env, Some("fcitx5")),
+            ActiveFrontend::IBus
+        );
+        assert_eq!(
+            detect_active_frontend_with(true, true, &empty_env, Some("ibus")),
+            ActiveFrontend::IBus
+        );
+        assert_eq!(
+            detect_active_frontend_with(false, false, &empty_env, Some("ibus")),
+            ActiveFrontend::IBus
+        );
+        let ibus_env = EnvironmentStatus {
+            gtk_im_module: None,
+            qt_im_module: Some("ibus".to_string()),
+            xmodifiers: Some("@im=ibus".to_string()),
+            sdl_im_module: None,
+            glfw_im_module: None,
+            env_file_exists: false,
+            env_file_path: std::path::PathBuf::new(),
+        };
+        assert_eq!(
+            detect_active_frontend_with(false, false, &ibus_env, None),
+            ActiveFrontend::IBus
         );
     }
 }

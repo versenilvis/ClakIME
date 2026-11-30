@@ -10,7 +10,7 @@ pub struct AppConflict {
 }
 
 // scan running processes for conflicting input daemons and apps
-pub fn check_conflicts() -> Vec<AppConflict> {
+pub fn check_conflicts(active_frontend: crate::ActiveFrontend) -> Vec<AppConflict> {
     let mut conflicts = Vec::new();
 
     if let Ok(entries) = fs::read_dir("/proc") {
@@ -29,21 +29,37 @@ pub fn check_conflicts() -> Vec<AppConflict> {
                 let cmd_bytes = fs::read(&cmdline_path).unwrap_or_default();
                 let cmd_str = String::from_utf8_lossy(&cmd_bytes);
 
-                // check ibus daemon or companion portal/x11 helper conflicts
-                if comm == "ibus-daemon"
-                    || comm == "ibus-portal"
-                    || comm == "ibus-x11"
-                    || comm == "ibus-ui-gtk3"
-                    || cmd_str.contains("ibus-daemon")
+                // only flag the competing daemon relative to the active frontend
+                if active_frontend == crate::ActiveFrontend::Fcitx5
+                    && (comm == "ibus-daemon"
+                        || comm == "ibus-portal"
+                        || comm == "ibus-x11"
+                        || comm == "ibus-ui-gtk3"
+                        || cmd_str.contains("ibus-daemon"))
                 {
                     conflicts.push(AppConflict {
                         app_name: "IBus Daemon".to_string(),
                         pid,
                         description: format!(
-                            "Tiến trình IBus ({}, PID {}) đang chạy ngầm, gây tranh chấp bắt phím và nuốt chữ với Fcitx5",
+                            "Tiến trình IBus ({}, PID {}) đang chạy song song với Fcitx5, có thể gây tranh chấp bắt phím",
                             comm, pid
                         ),
-                        resolution_hint: "Tắt IBus và ngăn systemd khởi động lại: ibus exit && systemctl --user mask org.freedesktop.IBus.session.GNOME.service ibus.service".to_string(),
+                        resolution_hint: "Tắt tạm IBus trong phiên này: ibus exit".to_string(),
+                    });
+                    continue;
+                }
+
+                if active_frontend == crate::ActiveFrontend::IBus
+                    && (comm == "fcitx5" || cmd_str.starts_with("fcitx5\0"))
+                {
+                    conflicts.push(AppConflict {
+                        app_name: "Fcitx5 Daemon".to_string(),
+                        pid,
+                        description: format!(
+                            "Tiến trình Fcitx5 (PID {}) đang chạy song song với IBus, có thể gây tranh chấp bắt phím",
+                            pid
+                        ),
+                        resolution_hint: "Tắt tạm Fcitx5 trong phiên này: pkill -x fcitx5".to_string(),
                     });
                     continue;
                 }

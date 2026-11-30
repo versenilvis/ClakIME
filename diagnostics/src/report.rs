@@ -85,6 +85,10 @@ pub fn format_markdown(report: &DiagnosticReport) -> String {
         report.system.session_type, report.system.desktop_environment
     ));
     out.push_str(&format!(
+        "- Frontend đang dùng: {}\n",
+        report.active_frontend.as_str()
+    ));
+    out.push_str(&format!(
         "- Pacing env_key: `{}`\n\n",
         report.system.env_key
     ));
@@ -114,48 +118,68 @@ pub fn format_markdown(report: &DiagnosticReport) -> String {
         report.permissions.input_readable_count, report.permissions.input_total_count
     ));
 
-    out.push_str("## 3. Trạng Thái Fcitx5 Daemon\n");
-    if report.daemon.fcitx5_running {
-        let pids: Vec<String> = report
-            .daemon
-            .fcitx5_pids
-            .iter()
-            .map(|p| p.to_string())
-            .collect();
+    if report.active_frontend == crate::ActiveFrontend::IBus {
+        out.push_str("## 3. Trạng Thái IBus Daemon\n");
         out.push_str(&format!(
-            "- Tiến trình: Đang chạy (PID: {})\n",
-            pids.join(", ")
+            "- Tiến trình ibus-daemon: {}\n",
+            if report.ibus.ibus_daemon_running {
+                "Đang chạy"
+            } else {
+                "Chưa khởi chạy"
+            }
+        ));
+        out.push_str(&format!(
+            "- Engine đang kích hoạt: {}\n\n",
+            if report.ibus.is_active_engine {
+                "clak"
+            } else {
+                "Khác (chưa chuyển sang clak)"
+            }
         ));
     } else {
-        out.push_str("- Tiến trình: Chưa khởi chạy\n");
-    }
-    out.push_str(&format!(
-        "- Bộ gõ đang kích hoạt: {}\n\n",
-        report
-            .daemon
-            .current_im
-            .as_deref()
-            .unwrap_or("Không xác định")
-    ));
-
-    out.push_str("## 4. Kiểm Tra Bộ Nhớ & Thư Viện Clak\n");
-    out.push_str(&format!(
-        "- Thư viện libclak: {}\n",
-        if report.memory.clak_loaded {
-            "Đã được nạp vào tiến trình"
+        out.push_str("## 3. Trạng Thái Fcitx5 Daemon\n");
+        if report.daemon.fcitx5_running {
+            let pids: Vec<String> = report
+                .daemon
+                .fcitx5_pids
+                .iter()
+                .map(|p| p.to_string())
+                .collect();
+            out.push_str(&format!(
+                "- Tiến trình: Đang chạy (PID: {})\n",
+                pids.join(", ")
+            ));
         } else {
-            "Chưa được nạp"
+            out.push_str("- Tiến trình: Chưa khởi chạy\n");
         }
-    ));
-    if let Some(ref path) = report.memory.mapped_path {
-        out.push_str(&format!("- Đường dẫn nạp: `{}`\n", sanitize_path(path)));
+        out.push_str(&format!(
+            "- Bộ gõ đang kích hoạt: {}\n\n",
+            report
+                .daemon
+                .current_im
+                .as_deref()
+                .unwrap_or("Không xác định")
+        ));
+
+        out.push_str("## 4. Kiểm Tra Bộ Nhớ & Thư Viện Clak\n");
+        out.push_str(&format!(
+            "- Thư viện libclak: {}\n",
+            if report.memory.clak_loaded {
+                "Đã được nạp vào tiến trình"
+            } else {
+                "Chưa được nạp"
+            }
+        ));
+        if let Some(ref path) = report.memory.mapped_path {
+            out.push_str(&format!("- Đường dẫn nạp: `{}`\n", sanitize_path(path)));
+        }
+        if report.memory.is_deleted_inode {
+            out.push_str(
+                "- Cảnh báo bộ nhớ: Fcitx5 đang giữ file binary cũ (deleted inode) trong RAM\n",
+            );
+        }
+        out.push('\n');
     }
-    if report.memory.is_deleted_inode {
-        out.push_str(
-            "- Cảnh báo bộ nhớ: Fcitx5 đang giữ file binary cũ (deleted inode) trong RAM\n",
-        );
-    }
-    out.push('\n');
 
     out.push_str("## 5. Cấu Hình & Khởi Động\n");
     out.push_str(&format!(
