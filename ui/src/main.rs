@@ -16,6 +16,67 @@ use doctor_formatter::format_doctor_lines;
 use shortcuts::{format_recorded_shortcut, shortcut_id_to_display};
 use updater::{check_can_rollback, fetch_available_versions};
 
+fn apply_doctor_flags_to_window(w: &MainWindow, report: &DiagnosticReport) {
+    let is_ibus = report.active_frontend == clak_diagnostics::ActiveFrontend::IBus;
+    let is_deleted = report.memory.is_deleted_inode;
+
+    if is_ibus {
+        // IBus mode: addon_needs_load and profile_needs_setup map to IBus concepts
+        let ibus = &report.ibus;
+        let profile_needs = !ibus.clak_in_sources;
+        let im_switch = ibus.ibus_daemon_running && !ibus.is_active_engine;
+        if is_deleted {
+            w.set_reload_needed(true);
+        }
+        w.set_addon_needs_load(false);
+        w.set_profile_needs_setup(profile_needs);
+        w.set_env_needs_fix(false);
+        w.set_autostart_needs_fix(!report.autostart.is_enabled);
+        w.set_permissions_needs_fix(
+            !report.permissions.uinput_writable || report.permissions.input_readable_count == 0,
+        );
+        w.set_wps_needs_fix(report.wps.installed && !report.wps.configured);
+        w.set_jetbrains_needs_fix(
+            report.jetbrains.installed && !report.jetbrains.unconfigured_ides.is_empty(),
+        );
+        w.set_im_switch_needed(im_switch);
+        if profile_needs {
+            w.set_selected_tab(4);
+        }
+    } else {
+        let addon_not_loaded = report.daemon.fcitx5_running && !report.memory.clak_loaded;
+        let needs_setup = !report.profile.clak_in_profile || !report.profile.is_default_im;
+        let im_switch =
+            report.daemon.fcitx5_running && report.daemon.current_im.as_deref() != Some("clak");
+        let env_conflict = report.environment.gtk_im_module.as_deref() == Some("ibus")
+            || report.environment.qt_im_module.as_deref() == Some("ibus")
+            || report
+                .environment
+                .xmodifiers
+                .as_deref()
+                .is_some_and(|x| x.contains("ibus"))
+            || !report.environment.env_file_exists;
+        if is_deleted {
+            w.set_reload_needed(true);
+        }
+        w.set_addon_needs_load(addon_not_loaded && !is_deleted);
+        w.set_profile_needs_setup(needs_setup);
+        w.set_env_needs_fix(env_conflict);
+        w.set_autostart_needs_fix(!report.autostart.is_enabled);
+        w.set_permissions_needs_fix(
+            !report.permissions.uinput_writable || report.permissions.input_readable_count == 0,
+        );
+        w.set_wps_needs_fix(report.wps.installed && !report.wps.configured);
+        w.set_jetbrains_needs_fix(
+            report.jetbrains.installed && !report.jetbrains.unconfigured_ides.is_empty(),
+        );
+        w.set_im_switch_needed(im_switch);
+        if needs_setup || (addon_not_loaded && !is_deleted) {
+            w.set_selected_tab(4);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = ClakConfig::load();
     let main_window = MainWindow::new()?;
@@ -329,76 +390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     w.set_doctor_score_color(score_color);
                     w.set_doctor_has_scanned(true);
                     w.set_doctor_is_scanning(false);
-                    let is_deleted = report_for_ui.memory.is_deleted_inode;
-                    let addon_not_loaded =
-                        report_for_ui.daemon.fcitx5_running && !report_for_ui.memory.clak_loaded;
-                    let profile_needs = !report_for_ui.profile.clak_in_profile
-                        || !report_for_ui.profile.is_default_im;
-                    let autostart_needs = !report_for_ui.autostart.is_enabled;
-                    let permissions_needs = !report_for_ui.permissions.uinput_writable
-                        || report_for_ui.permissions.input_readable_count == 0;
-                    let wps_fix = report_for_ui.wps.installed && !report_for_ui.wps.configured;
-                    let jb_fix = report_for_ui.jetbrains.installed
-                        && !report_for_ui.jetbrains.unconfigured_ides.is_empty();
-
-                    let current_im_name = report_for_ui
-                        .daemon
-                        .current_im
-                        .clone()
-                        .unwrap_or_else(|| "Không rõ".to_string());
-                    let im_switch = report_for_ui.daemon.fcitx5_running
-                        && report_for_ui.daemon.current_im.as_deref() != Some("clak");
-
-                    let cur_cfg = clak_engine::config::ClakConfig::load();
-                    let pacing_differs = cur_cfg.pacing.preset != "custom"
-                        || cur_cfg.pacing.draftjs_delay_ms != report_for_ui.pacing.draftjs_post_delay_ms
-                        || cur_cfg.pacing.terminal_delay_ms != report_for_ui.pacing.terminal_post_delay_ms
-                        || cur_cfg.pacing.draftjs_gap_ms != report_for_ui.pacing.gap_ms;
-
-                    let pacing_tune_desc = format!(
-                        "Màn hình {:.0}Hz (budget {:.1}ms). Đề xuất: Terminal {}ms, Browser {}ms, DraftJS {}ms (Gap {}ms)",
-                        report_for_ui.display.effective_refresh_rate,
-                        report_for_ui.display.frame_budget_ms,
-                        report_for_ui.pacing.terminal_post_delay_ms,
-                        report_for_ui.pacing.browser_post_delay_ms,
-                        report_for_ui.pacing.draftjs_post_delay_ms,
-                        report_for_ui.pacing.gap_ms
-                    );
-
-                    let env_conflict = report_for_ui.environment.gtk_im_module.as_deref() == Some("ibus")
-                        || report_for_ui.environment.qt_im_module.as_deref() == Some("ibus")
-                        || report_for_ui
-                            .environment
-                            .xmodifiers
-                            .as_deref()
-                            .is_some_and(|x| x.contains("ibus"))
-                        || !report_for_ui.environment.env_file_exists;
-
-                    let has_fixable = !report_for_ui.is_healthy()
-                        || is_deleted
-                        || addon_not_loaded
-                        || profile_needs
-                        || autostart_needs
-                        || permissions_needs
-                        || wps_fix
-                        || jb_fix
-                        || im_switch
-                        || pacing_differs
-                        || env_conflict;
-
-                    w.set_reload_needed(is_deleted);
-                    w.set_addon_needs_load(addon_not_loaded && !is_deleted);
-                    w.set_profile_needs_setup(profile_needs);
-                    w.set_env_needs_fix(env_conflict);
-                    w.set_autostart_needs_fix(autostart_needs);
-                    w.set_permissions_needs_fix(permissions_needs);
-                    w.set_wps_needs_fix(wps_fix);
-                    w.set_jetbrains_needs_fix(jb_fix);
-                    w.set_im_switch_needed(im_switch);
-                    w.set_current_im_name(current_im_name.into());
-                    w.set_pacing_needs_tune(pacing_differs);
-                    w.set_pacing_tune_description(pacing_tune_desc.into());
-                    w.set_has_fixable_issues(has_fixable);
+                    apply_doctor_flags_to_window(&w, &report_for_ui);
                     if let Ok(mut guard) = last_report_async.lock() {
                         *guard = Some(report_for_ui);
                     }
@@ -881,32 +873,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = win_restart.upgrade() else {
             return;
         };
+        let is_ibus = clak_diagnostics::run_diagnostics().active_frontend
+            == clak_diagnostics::ActiveFrontend::IBus;
         window.set_is_reloading(true);
-        window.set_reload_status_text("Đang khởi động lại Fcitx5...".into());
+        window.set_reload_status_text(if is_ibus {
+            "Đang khởi động lại IBus...".into()
+        } else {
+            "Đang khởi động lại Fcitx5...".into()
+        });
 
         let win_async = win_restart.clone();
         std::thread::spawn(move || {
-            // Dam bao symlink Ubuntu va cau hinh profile duoc dong bo
-            let _ = clak_diagnostics::fix_fcitx5_profile();
-
-            let restarted = clak_diagnostics::restart_fcitx5_daemon();
-
-            // poll fcitx5 daemon readiness instead of blind fixed sleep
             let mut is_deleted = true;
             let mut daemon_ready = false;
-            for _ in 0..15 {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                let daemon = clak_diagnostics::check_daemon();
-                if daemon.fcitx5_running && !daemon.fcitx5_pids.is_empty() {
-                    let memory = clak_diagnostics::check_memory(&daemon.fcitx5_pids);
-                    if memory.clak_loaded && !memory.is_deleted_inode {
-                        is_deleted = false;
-                        daemon_ready = true;
-                        break;
+            let restarted;
+
+            if is_ibus {
+                let _ = clak_diagnostics::fix_ibus_profile();
+                restarted = clak_diagnostics::restart_ibus_daemon();
+                let ibus = clak_diagnostics::check_ibus();
+                if ibus.ibus_daemon_running && ibus.clak_in_engine_list {
+                    is_deleted = false;
+                    daemon_ready = true;
+                }
+            } else {
+                let _ = clak_diagnostics::fix_fcitx5_profile();
+                restarted = clak_diagnostics::restart_fcitx5_daemon();
+                for _ in 0..15 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let daemon = clak_diagnostics::check_daemon();
+                    if daemon.fcitx5_running && !daemon.fcitx5_pids.is_empty() {
+                        let memory = clak_diagnostics::check_memory(&daemon.fcitx5_pids);
+                        if memory.clak_loaded && !memory.is_deleted_inode {
+                            is_deleted = false;
+                            daemon_ready = true;
+                            break;
+                        }
                     }
                 }
             }
 
+            let fe_name = if is_ibus { "IBus" } else { "Fcitx5" };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = win_async.upgrade() {
                     w.set_is_reloading(false);
@@ -915,14 +922,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         w.set_addon_needs_load(false);
                         w.set_profile_needs_setup(false);
                         w.set_reload_status_text(
-                            "Khởi động lại Fcitx5 thành công! Phiên bản mới đã được nạp.".into(),
+                            format!(
+                                "Khởi động lại {} thành công! Phiên bản mới đã được nạp.",
+                                fe_name
+                            )
+                            .into(),
                         );
                         if w.get_doctor_has_scanned() {
                             w.invoke_doctor_scan_requested();
                         }
                     } else {
                         w.set_reload_status_text(
-                            "Khởi động lại Fcitx5 thất bại hoặc daemon chưa sẵn sàng".into(),
+                            format!(
+                                "Khởi động lại {} thất bại hoặc daemon chưa sẵn sàng",
+                                fe_name
+                            )
+                            .into(),
                         );
                     }
                 }
@@ -935,11 +950,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = win_prof.upgrade() else {
             return;
         };
+        let is_ibus = clak_diagnostics::run_diagnostics().active_frontend
+            == clak_diagnostics::ActiveFrontend::IBus;
         window.set_is_reloading(true);
-        window.set_reload_status_text("Đang kích hoạt Clak và khởi động lại Fcitx5...".into());
+        window.set_reload_status_text(if is_ibus {
+            "Đang kích hoạt Clak cho IBus...".into()
+        } else {
+            "Đang kích hoạt Clak và khởi động lại Fcitx5...".into()
+        });
         let win_async = win_prof.clone();
         std::thread::spawn(move || {
-            if let Err(e) = clak_diagnostics::fix_fcitx5_profile() {
+            let res = if is_ibus {
+                clak_diagnostics::fix_ibus_profile()
+            } else {
+                clak_diagnostics::fix_fcitx5_profile()
+            };
+            if let Err(e) = res {
                 eprintln!("lỗi thêm clak vào profile: {}", e);
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1171,21 +1197,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         let is_deleted = report.memory.is_deleted_inode;
-        let addon_not_loaded = report.daemon.fcitx5_running && !report.memory.clak_loaded;
-        let needs_setup = !report.profile.clak_in_profile || !report.profile.is_default_im;
-        let autostart_needs = !report.autostart.is_enabled;
-        let permissions_needs =
-            !report.permissions.uinput_writable || report.permissions.input_readable_count == 0;
-        let wps_fix = report.wps.installed && !report.wps.configured;
-        let jb_fix = report.jetbrains.installed && !report.jetbrains.unconfigured_ides.is_empty();
+        let is_ibus = report.active_frontend == clak_diagnostics::ActiveFrontend::IBus;
 
-        let current_im_name = report
-            .daemon
-            .current_im
-            .clone()
-            .unwrap_or_else(|| "Không rõ".to_string());
-        let im_switch =
-            report.daemon.fcitx5_running && report.daemon.current_im.as_deref() != Some("clak");
+        let current_im_name = if is_ibus {
+            if report.ibus.is_active_engine {
+                "clak".to_string()
+            } else {
+                report
+                    .daemon
+                    .current_im
+                    .clone()
+                    .unwrap_or_else(|| "Không rõ".to_string())
+            }
+        } else {
+            report
+                .daemon
+                .current_im
+                .clone()
+                .unwrap_or_else(|| "Không rõ".to_string())
+        };
 
         let cur_cfg = clak_engine::config::ClakConfig::load();
         let pacing_differs = cur_cfg.pacing.preset != "custom"
@@ -1203,26 +1233,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             report.pacing.gap_ms
         );
 
-        let env_conflict = report.environment.gtk_im_module.as_deref() == Some("ibus")
-            || report.environment.qt_im_module.as_deref() == Some("ibus")
-            || report
-                .environment
-                .xmodifiers
-                .as_deref()
-                .is_some_and(|x| x.contains("ibus"))
-            || !report.environment.env_file_exists;
-
-        let has_fixable = !report.is_healthy()
-            || is_deleted
-            || addon_not_loaded
-            || needs_setup
-            || autostart_needs
-            || permissions_needs
-            || wps_fix
-            || jb_fix
-            || im_switch
-            || pacing_differs
-            || env_conflict;
+        let has_fixable = !report.is_healthy() || is_deleted || pacing_differs;
 
         let report_for_ui = report.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -1239,26 +1250,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 w.set_doctor_has_scanned(true);
                 w.set_doctor_is_scanning(false);
 
-                if is_deleted {
-                    w.set_reload_needed(true);
-                }
-                w.set_addon_needs_load(addon_not_loaded && !is_deleted);
-                w.set_profile_needs_setup(needs_setup);
-                w.set_env_needs_fix(env_conflict);
-                w.set_autostart_needs_fix(autostart_needs);
-                w.set_permissions_needs_fix(permissions_needs);
-                w.set_wps_needs_fix(wps_fix);
-                w.set_jetbrains_needs_fix(jb_fix);
-                w.set_im_switch_needed(im_switch);
+                apply_doctor_flags_to_window(&w, &report_for_ui);
                 w.set_current_im_name(current_im_name.into());
                 w.set_pacing_needs_tune(pacing_differs);
                 w.set_pacing_tune_description(pacing_tune_desc.into());
                 w.set_has_fixable_issues(has_fixable);
-
-                // nếu chưa thêm vào profile hoặc chưa nạp addon, tự động mở tab Chẩn đoán để hướng dẫn người dùng
-                if needs_setup || (addon_not_loaded && !is_deleted) {
-                    w.set_selected_tab(4);
-                }
 
                 if let Ok(mut guard) = last_report_startup.lock() {
                     *guard = Some(report_for_ui);
@@ -1319,16 +1315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         main_window.set_doctor_score_color(score_color);
         main_window.set_doctor_has_scanned(true);
         main_window.set_doctor_is_scanning(false);
-        main_window.set_reload_needed(report.memory.is_deleted_inode);
-        let addon_not_loaded = report.daemon.fcitx5_running && !report.memory.clak_loaded;
-        main_window.set_addon_needs_load(addon_not_loaded && !report.memory.is_deleted_inode);
-        main_window.set_profile_needs_setup(
-            !report.profile.clak_in_profile || !report.profile.is_default_im,
-        );
-        main_window.set_wps_needs_fix(report.wps.installed && !report.wps.configured);
-        main_window.set_jetbrains_needs_fix(
-            report.jetbrains.installed && !report.jetbrains.unconfigured_ides.is_empty(),
-        );
+        apply_doctor_flags_to_window(&main_window, &report);
         main_window.set_selected_tab(4);
         if let Ok(mut guard) = last_report.lock() {
             *guard = Some(report);

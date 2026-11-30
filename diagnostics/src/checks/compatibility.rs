@@ -550,6 +550,33 @@ Layout=
     Ok(())
 }
 
+pub fn restart_ibus_daemon() -> bool {
+    let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let local_comp = PathBuf::from(&home).join(".local/share/ibus/component");
+    let local_share = PathBuf::from(&home).join(".local/share");
+    let comp_path = format!("{}:/usr/share/ibus/component", local_comp.display());
+    let existing_xdg =
+        env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+    let xdg_dirs = format!("{}:{}", local_share.display(), existing_xdg);
+
+    let registry = PathBuf::from(&home).join(".cache/ibus/bus/registry");
+    let _ = fs::remove_file(registry);
+
+    let ok = Command::new("ibus-daemon")
+        .args(["-drx", "-t", "refresh"])
+        .env("IBUS_COMPONENT_PATH", &comp_path)
+        .env("XDG_DATA_DIRS", &xdg_dirs)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let _ = Command::new("ibus").args(["engine", "clak"]).status();
+    true
+}
+
 // inspect wps office installation and compatibility configuration
 pub fn check_wps() -> WpsStatus {
     let has_bin = Path::new("/usr/bin/wps").exists();

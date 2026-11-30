@@ -60,7 +60,39 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         });
     }
 
-    if report.daemon.fcitx5_running && report.memory.clak_loaded && !report.memory.is_deleted_inode
+    let is_ibus = report.active_frontend == clak_diagnostics::ActiveFrontend::IBus;
+
+    if is_ibus {
+        if report.ibus.ibus_daemon_running && report.ibus.clak_in_engine_list {
+            lines.push(DoctorLineData {
+                text: format!("[{}] SUCCESS | ibus-daemon (Đã nạp engine clak)", time_tag).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else if report.ibus.ibus_daemon_running {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | ibus-daemon (Chưa nạp component clak)",
+                    time_tag
+                )
+                .into(),
+                color: error_color,
+                bold: true,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | ibus-daemon (Không tìm thấy tiến trình)",
+                    time_tag
+                )
+                .into(),
+                color: error_color,
+                bold: true,
+            });
+        }
+    } else if report.daemon.fcitx5_running
+        && report.memory.clak_loaded
+        && !report.memory.is_deleted_inode
     {
         let pids = report
             .daemon
@@ -176,73 +208,119 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         });
     }
 
-    if report.autostart.is_enabled {
-        lines.push(DoctorLineData {
-            text: format!(
-                "[{}] SUCCESS | ~/.config/autostart/org.fcitx.Fcitx5.desktop",
-                time_tag
-            )
-            .into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: format!(
-                "[{}] FAILED  | ~/.config/autostart/org.fcitx.Fcitx5.desktop (Chưa kích hoạt)",
-                time_tag
-            )
-            .into(),
-            color: error_color,
-            bold: true,
-        });
-    }
+    if is_ibus {
+        if report.ibus.clak_in_sources {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] SUCCESS | Input Sources (Đã thêm clak vào IBus)",
+                    time_tag
+                )
+                .into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | Input Sources (Chưa thêm clak vào danh sách bộ gõ)",
+                    time_tag
+                )
+                .into(),
+                color: warn_color,
+                bold: true,
+            });
+        }
 
-    let gtk_im = report.environment.gtk_im_module.as_deref().unwrap_or("");
-    if gtk_im == "ibus" {
-        lines.push(DoctorLineData {
-            text: format!(
-                "[{}] FAILED  | GTK_IM_MODULE=ibus (Xung đột với IBus)",
-                time_tag
-            )
-            .into(),
-            color: error_color,
-            bold: true,
-        });
+        if report.ibus.installed && report.ibus.component_xml_found {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] SUCCESS | Thành phần IBus (ibus-engine-clak & clak.xml)",
+                    time_tag
+                )
+                .into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | Thành phần IBus (Thiếu ibus-engine-clak hoặc clak.xml)",
+                    time_tag
+                )
+                .into(),
+                color: error_color,
+                bold: true,
+            });
+        }
     } else {
-        lines.push(DoctorLineData {
-            text: format!(
-                "[{}] SUCCESS | GTK_IM_MODULE ({})",
-                time_tag,
-                if gtk_im.is_empty() {
-                    "Mặc định Wayland"
-                } else {
-                    gtk_im
-                }
-            )
-            .into(),
-            color: ok_color,
-            bold: false,
-        });
-    }
+        if report.autostart.is_enabled {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] SUCCESS | ~/.config/autostart/org.fcitx.Fcitx5.desktop",
+                    time_tag
+                )
+                .into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | ~/.config/autostart/org.fcitx.Fcitx5.desktop (Chưa kích hoạt)",
+                    time_tag
+                )
+                .into(),
+                color: error_color,
+                bold: true,
+            });
+        }
 
-    let has_gtk = report.frontends.gtk3 || report.frontends.gtk4;
-    if has_gtk {
-        lines.push(DoctorLineData {
-            text: format!("[{}] SUCCESS | Frontend GTK Fcitx5 (Khả dụng)", time_tag).into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: format!(
-                "[{}] FAILED  | Frontend GTK Fcitx5 (Thiếu module GTK3/4)",
-                time_tag
-            )
-            .into(),
-            color: warn_color,
-            bold: true,
-        });
+        let gtk_im = report.environment.gtk_im_module.as_deref().unwrap_or("");
+        if gtk_im == "ibus" {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | GTK_IM_MODULE=ibus (Xung đột với IBus)",
+                    time_tag
+                )
+                .into(),
+                color: error_color,
+                bold: true,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] SUCCESS | GTK_IM_MODULE ({})",
+                    time_tag,
+                    if gtk_im.is_empty() {
+                        "Mặc định Wayland"
+                    } else {
+                        gtk_im
+                    }
+                )
+                .into(),
+                color: ok_color,
+                bold: false,
+            });
+        }
+
+        let has_gtk = report.frontends.gtk3 || report.frontends.gtk4;
+        if has_gtk {
+            lines.push(DoctorLineData {
+                text: format!("[{}] SUCCESS | Frontend GTK Fcitx5 (Khả dụng)", time_tag).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: format!(
+                    "[{}] FAILED  | Frontend GTK Fcitx5 (Thiếu module GTK3/4)",
+                    time_tag
+                )
+                .into(),
+                color: warn_color,
+                bold: true,
+            });
+        }
     }
 
     if report.conflicts.is_empty() {
@@ -357,87 +435,130 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         bold: false,
     });
 
-    lines.push(DoctorLineData {
-        text: "[3/10] Trạng thái Daemon Fcitx5:".into(),
-        color: header_color,
-        bold: true,
-    });
-    if report.daemon.fcitx5_running {
-        let pids_str = report
-            .daemon
-            .fcitx5_pids
-            .iter()
-            .map(|p| p.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+    if is_ibus {
         lines.push(DoctorLineData {
-            text: format!("  • Tiến trình Fcitx5: [OK] Đang chạy (PID {})", pids_str).into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • Tiến trình Fcitx5: [LỖI] Fcitx5 chưa khởi chạy".into(),
-            color: error_color,
+            text: "[3/10] Trạng thái Daemon IBus:".into(),
+            color: header_color,
             bold: true,
         });
-    }
-    if let Some(ref im) = report.daemon.current_im {
-        let is_clak = im == "clak";
-        lines.push(DoctorLineData {
-            text: format!("  • Bộ gõ hiện tại: {}", im).into(),
-            color: if is_clak { ok_color } else { warn_color },
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • fcitx5-remote: Không thể kết nối tới Fcitx5".into(),
-            color: warn_color,
-            bold: false,
-        });
-    }
-    lines.push(DoctorLineData {
-        text: "".into(),
-        color: normal_color,
-        bold: false,
-    });
-
-    lines.push(DoctorLineData {
-        text: "[4/10] Kiểm tra Binary & Nạp bộ nhớ (RAM):".into(),
-        color: header_color,
-        bold: true,
-    });
-    if report.memory.clak_loaded {
-        let path = report.memory.mapped_path.as_deref().unwrap_or("libclak.so");
-        if report.memory.is_deleted_inode {
+        if report.ibus.ibus_daemon_running {
             lines.push(DoctorLineData {
-                text: format!(
-                    "  • Bộ nhớ: [CẢNH BÁO] Fcitx5 đang giữ inode CŨ trong RAM: {}",
-                    path
-                )
-                .into(),
-                color: warn_color,
-                bold: true,
-            });
-        } else {
-            lines.push(DoctorLineData {
-                text: format!("  • Bộ nhớ: [OK] Đang nạp {}", path).into(),
+                text: "  • Tiến trình ibus-daemon: [OK] Đang chạy".into(),
                 color: ok_color,
                 bold: false,
             });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • Tiến trình ibus-daemon: [LỖI] IBus chưa khởi chạy".into(),
+                color: error_color,
+                bold: true,
+            });
         }
-    } else if report.daemon.fcitx5_running {
         lines.push(DoctorLineData {
-            text: "  • Bộ nhớ: [LỖI] libclak.so chưa được Fcitx5 nạp vào tiến trình".into(),
-            color: error_color,
+            text: format!(
+                "  • Engine đang kích hoạt: {}",
+                if report.ibus.is_active_engine {
+                    "clak"
+                } else {
+                    "Không phải clak"
+                }
+            )
+            .into(),
+            color: if report.ibus.is_active_engine {
+                ok_color
+            } else {
+                warn_color
+            },
+            bold: false,
+        });
+        lines.push(DoctorLineData {
+            text: "".into(),
+            color: normal_color,
+            bold: false,
+        });
+    } else {
+        lines.push(DoctorLineData {
+            text: "[3/10] Trạng thái Daemon Fcitx5:".into(),
+            color: header_color,
             bold: true,
         });
+        if report.daemon.fcitx5_running {
+            let pids_str = report
+                .daemon
+                .fcitx5_pids
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(DoctorLineData {
+                text: format!("  • Tiến trình Fcitx5: [OK] Đang chạy (PID {})", pids_str).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • Tiến trình Fcitx5: [LỖI] Fcitx5 chưa khởi chạy".into(),
+                color: error_color,
+                bold: true,
+            });
+        }
+        if let Some(ref im) = report.daemon.current_im {
+            let is_clak = im == "clak";
+            lines.push(DoctorLineData {
+                text: format!("  • Bộ gõ hiện tại: {}", im).into(),
+                color: if is_clak { ok_color } else { warn_color },
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • fcitx5-remote: Không thể kết nối tới Fcitx5".into(),
+                color: warn_color,
+                bold: false,
+            });
+        }
+        lines.push(DoctorLineData {
+            text: "".into(),
+            color: normal_color,
+            bold: false,
+        });
+
+        lines.push(DoctorLineData {
+            text: "[4/10] Kiểm tra Binary & Nạp bộ nhớ (RAM):".into(),
+            color: header_color,
+            bold: true,
+        });
+        if report.memory.clak_loaded {
+            let path = report.memory.mapped_path.as_deref().unwrap_or("libclak.so");
+            if report.memory.is_deleted_inode {
+                lines.push(DoctorLineData {
+                    text: format!(
+                        "  • Bộ nhớ: [CẢNH BÁO] Fcitx5 đang giữ inode CŨ trong RAM: {}",
+                        path
+                    )
+                    .into(),
+                    color: warn_color,
+                    bold: true,
+                });
+            } else {
+                lines.push(DoctorLineData {
+                    text: format!("  • Bộ nhớ: [OK] Đang nạp {}", path).into(),
+                    color: ok_color,
+                    bold: false,
+                });
+            }
+        } else if report.daemon.fcitx5_running {
+            lines.push(DoctorLineData {
+                text: "  • Bộ nhớ: [LỖI] libclak.so chưa được Fcitx5 nạp vào tiến trình".into(),
+                color: error_color,
+                bold: true,
+            });
+        }
+        lines.push(DoctorLineData {
+            text: "".into(),
+            color: normal_color,
+            bold: false,
+        });
     }
-    lines.push(DoctorLineData {
-        text: "".into(),
-        color: normal_color,
-        bold: false,
-    });
 
     lines.push(DoctorLineData {
         text: "[5/10] Cấu hình và Nhật ký (Log):".into(),
@@ -515,7 +636,7 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         .gtk_im_module
         .as_deref()
         .unwrap_or("(chưa đặt)");
-    let is_gtk_bad = gtk_str == "ibus";
+    let is_gtk_bad = !is_ibus && gtk_str == "ibus";
     lines.push(DoctorLineData {
         text: format!(
             "  • GTK_IM_MODULE: [{}] {}",
@@ -531,7 +652,7 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         .qt_im_module
         .as_deref()
         .unwrap_or("(chưa đặt)");
-    let is_qt_bad = qt_str == "ibus";
+    let is_qt_bad = !is_ibus && qt_str == "ibus";
     lines.push(DoctorLineData {
         text: format!(
             "  • QT_IM_MODULE: [{}] {}",
@@ -547,7 +668,7 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         .xmodifiers
         .as_deref()
         .unwrap_or("(chưa đặt)");
-    let is_xmod_bad = xmod_str.contains("ibus");
+    let is_xmod_bad = !is_ibus && xmod_str.contains("ibus");
     lines.push(DoctorLineData {
         text: format!(
             "  • XMODIFIERS: [{}] {}",
@@ -559,7 +680,7 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         bold: is_xmod_bad,
     });
     if let Some(ref sdl) = report.environment.sdl_im_module {
-        let is_bad = sdl.contains("ibus");
+        let is_bad = !is_ibus && sdl.contains("ibus");
         lines.push(DoctorLineData {
             text: format!(
                 "  • SDL_IM_MODULE: [{}] {}",
@@ -572,7 +693,7 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
         });
     }
     if let Some(ref glfw) = report.environment.glfw_im_module {
-        let is_bad = glfw.contains("ibus");
+        let is_bad = !is_ibus && glfw.contains("ibus");
         lines.push(DoctorLineData {
             text: format!(
                 "  • GLFW_IM_MODULE: [{}] {}",
@@ -584,113 +705,198 @@ pub fn format_doctor_lines(report: &DiagnosticReport, time_tag: &str) -> Vec<Doc
             bold: is_bad,
         });
     }
-    if report.environment.env_file_exists {
-        lines.push(DoctorLineData {
-            text: "  • File 99-clak-im.conf: [OK] Đã cấu hình".into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • File 99-clak-im.conf: [LƯU Ý] Chưa tạo file ~/.config/environment.d/99-clak-im.conf".into(),
-            color: warn_color,
-            bold: true,
-        });
-    }
-
-    lines.push(DoctorLineData {
-        text: "".into(),
-        color: normal_color,
-        bold: false,
-    });
-    lines.push(DoctorLineData {
-        text: "[7/10] Thư Viện Frontend Fcitx5:".into(),
-        color: header_color,
-        bold: true,
-    });
-    if let Some(ref p) = report.frontends.gtk3_path {
-        lines.push(DoctorLineData {
-            text: format!("  • GTK 3: [OK] {}", p).into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • GTK 3: [CHƯA CÓ] Chưa tìm thấy module frontend GTK3".into(),
-            color: warn_color,
-            bold: false,
-        });
-    }
-    if let Some(ref p) = report.frontends.gtk4_path {
-        lines.push(DoctorLineData {
-            text: format!("  • GTK 4: [OK] {}", p).into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • GTK 4: [CHƯA CÓ] Chưa tìm thấy module frontend GTK4".into(),
-            color: warn_color,
-            bold: false,
-        });
-    }
-    if let Some(ref p) = report.frontends.qt5_path {
-        lines.push(DoctorLineData {
-            text: format!("  • Qt 5: [OK] {}", p).into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • Qt 5: [CHƯA CÓ] Chưa tìm thấy plugin frontend Qt5".into(),
-            color: warn_color,
-            bold: false,
-        });
-    }
-    if let Some(ref p) = report.frontends.qt6_path {
-        lines.push(DoctorLineData {
-            text: format!("  • Qt 6: [OK] {}", p).into(),
-            color: ok_color,
-            bold: false,
-        });
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • Qt 6: [CHƯA CÓ] Chưa tìm thấy plugin frontend Qt6".into(),
-            color: warn_color,
-            bold: false,
-        });
-    }
-
-    lines.push(DoctorLineData {
-        text: "".into(),
-        color: normal_color,
-        bold: false,
-    });
-    lines.push(DoctorLineData {
-        text: "[8/10] Cấu Hình Fcitx5 & Tương Thích Ứng Dụng:".into(),
-        color: header_color,
-        bold: true,
-    });
-    if report.profile.clak_in_profile {
-        if report.profile.is_default_im {
+    if !is_ibus {
+        if report.environment.env_file_exists {
             lines.push(DoctorLineData {
-                text: "  • Fcitx5 Profile: [OK] Đã kích hoạt và là bộ gõ mặc định".into(),
+                text: "  • File 99-clak-im.conf: [OK] Đã cấu hình".into(),
                 color: ok_color,
                 bold: false,
             });
         } else {
             lines.push(DoctorLineData {
-                text: "  • Fcitx5 Profile: [LƯU Ý] Đã thêm nhưng chưa đặt DefaultIM=clak".into(),
+                text: "  • File 99-clak-im.conf: [LƯU Ý] Chưa tạo file ~/.config/environment.d/99-clak-im.conf".into(),
+                color: warn_color,
+                bold: true,
+            });
+        }
+    }
+
+    lines.push(DoctorLineData {
+        text: "".into(),
+        color: normal_color,
+        bold: false,
+    });
+    if is_ibus {
+        lines.push(DoctorLineData {
+            text: "[7/10] Thành Phần Frontend IBus:".into(),
+            color: header_color,
+            bold: true,
+        });
+        lines.push(DoctorLineData {
+            text: format!(
+                "  • Binary ibus-engine-clak: {}",
+                if report.ibus.installed {
+                    "[OK] Đã cài"
+                } else {
+                    "[LỖI] Chưa cài"
+                }
+            )
+            .into(),
+            color: if report.ibus.installed {
+                ok_color
+            } else {
+                error_color
+            },
+            bold: !report.ibus.installed,
+        });
+        lines.push(DoctorLineData {
+            text: format!(
+                "  • Component clak.xml: {}",
+                if report.ibus.component_xml_found {
+                    "[OK] Đã cài"
+                } else {
+                    "[LỖI] Chưa cài"
+                }
+            )
+            .into(),
+            color: if report.ibus.component_xml_found {
+                ok_color
+            } else {
+                error_color
+            },
+            bold: !report.ibus.component_xml_found,
+        });
+        lines.push(DoctorLineData {
+            text: format!(
+                "  • ibus list-engine: {}",
+                if report.ibus.clak_in_engine_list {
+                    "[OK] Đã nhận diện clak"
+                } else {
+                    "[LỖI] Chưa thấy clak"
+                }
+            )
+            .into(),
+            color: if report.ibus.clak_in_engine_list {
+                ok_color
+            } else {
+                error_color
+            },
+            bold: !report.ibus.clak_in_engine_list,
+        });
+        lines.push(DoctorLineData {
+            text: format!(
+                "  • Input Sources: {}",
+                if report.ibus.clak_in_sources {
+                    "[OK] Đã thêm clak"
+                } else {
+                    "[CHƯA CÓ] Chưa thêm clak"
+                }
+            )
+            .into(),
+            color: if report.ibus.clak_in_sources {
+                ok_color
+            } else {
+                warn_color
+            },
+            bold: !report.ibus.clak_in_sources,
+        });
+    } else {
+        lines.push(DoctorLineData {
+            text: "[7/10] Thư Viện Frontend Fcitx5:".into(),
+            color: header_color,
+            bold: true,
+        });
+        if let Some(ref p) = report.frontends.gtk3_path {
+            lines.push(DoctorLineData {
+                text: format!("  • GTK 3: [OK] {}", p).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • GTK 3: [CHƯA CÓ] Chưa tìm thấy module frontend GTK3".into(),
                 color: warn_color,
                 bold: false,
             });
         }
-    } else {
-        lines.push(DoctorLineData {
-            text: "  • Fcitx5 Profile: [CHƯA CÓ] Chưa thêm Clak vào danh sách bộ gõ".into(),
-            color: error_color,
-            bold: true,
-        });
+        if let Some(ref p) = report.frontends.gtk4_path {
+            lines.push(DoctorLineData {
+                text: format!("  • GTK 4: [OK] {}", p).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • GTK 4: [CHƯA CÓ] Chưa tìm thấy module frontend GTK4".into(),
+                color: warn_color,
+                bold: false,
+            });
+        }
+        if let Some(ref p) = report.frontends.qt5_path {
+            lines.push(DoctorLineData {
+                text: format!("  • Qt 5: [OK] {}", p).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • Qt 5: [CHƯA CÓ] Chưa tìm thấy plugin frontend Qt5".into(),
+                color: warn_color,
+                bold: false,
+            });
+        }
+        if let Some(ref p) = report.frontends.qt6_path {
+            lines.push(DoctorLineData {
+                text: format!("  • Qt 6: [OK] {}", p).into(),
+                color: ok_color,
+                bold: false,
+            });
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • Qt 6: [CHƯA CÓ] Chưa tìm thấy plugin frontend Qt6".into(),
+                color: warn_color,
+                bold: false,
+            });
+        }
+    }
+
+    lines.push(DoctorLineData {
+        text: "".into(),
+        color: normal_color,
+        bold: false,
+    });
+    lines.push(DoctorLineData {
+        text: if is_ibus {
+            "[8/10] Cấu Hình & Tương Thích Ứng Dụng:".into()
+        } else {
+            "[8/10] Cấu Hình Fcitx5 & Tương Thích Ứng Dụng:".into()
+        },
+        color: header_color,
+        bold: true,
+    });
+    if !is_ibus {
+        if report.profile.clak_in_profile {
+            if report.profile.is_default_im {
+                lines.push(DoctorLineData {
+                    text: "  • Fcitx5 Profile: [OK] Đã kích hoạt và là bộ gõ mặc định".into(),
+                    color: ok_color,
+                    bold: false,
+                });
+            } else {
+                lines.push(DoctorLineData {
+                    text: "  • Fcitx5 Profile: [LƯU Ý] Đã thêm nhưng chưa đặt DefaultIM=clak"
+                        .into(),
+                    color: warn_color,
+                    bold: false,
+                });
+            }
+        } else {
+            lines.push(DoctorLineData {
+                text: "  • Fcitx5 Profile: [CHƯA CÓ] Chưa thêm Clak vào danh sách bộ gõ".into(),
+                color: error_color,
+                bold: true,
+            });
+        }
     }
     if report.wps.installed {
         if report.wps.configured {

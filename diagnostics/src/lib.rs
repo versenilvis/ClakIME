@@ -10,7 +10,8 @@ pub use checks::autostart::{
 pub use checks::compatibility::{
     check_ibus, check_jetbrains, check_kde, check_profile, check_wps, fix_fcitx5_profile,
     fix_ibus_profile, fix_jetbrains_compatibility, fix_kde_virtual_keyboard, fix_wps_compatibility,
-    restart_fcitx5_daemon, IbusStatus, JetBrainsStatus, KdeStatus, ProfileStatus, WpsStatus,
+    restart_fcitx5_daemon, restart_ibus_daemon, IbusStatus, JetBrainsStatus, KdeStatus,
+    ProfileStatus, WpsStatus,
 };
 pub use checks::config::{check_config, ConfigStatus};
 pub use checks::conflicts::{check_conflicts, AppConflict};
