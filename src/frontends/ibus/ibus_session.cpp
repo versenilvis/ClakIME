@@ -3,14 +3,9 @@
 #include "ibus_runtime.h"
 #include "apps/browser.h"
 #include "apps/sites.h"
-#include "apps/steam.h"
 #include "apps/terminal.h"
-#include "apps/wps.h"
 #include "config/config.h"
-#include "config/sites.h"
-#include "de/kde.h"
 #include "platform/uinput.h"
-#include "platform/log.h"
 #include "platform/text_utils.h"
 #include "platform/window_info.h"
 
@@ -84,13 +79,24 @@ ClakIbusSession::ClakIbusSession(IBusEngine* engine)
     prop_list_ = ibus_prop_list_new();
     g_object_ref_sink(prop_list_);
 
-    IBusText* vi_label = ibus_text_new_from_string("Tiếng Việt");
-    prop_vi_ = ibus_property_new("clak.toggle_vi", PROP_TYPE_NORMAL, vi_label, "clak-vi", nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
+    IBusText* vi_label = ibus_text_new_from_string("Tiếng Việt (VI)");
+    IBusText* vi_symbol = ibus_text_new_from_string("VI");
+    // gnome shell tracks the "InputMode" key to update the top-bar indicator dynamically
+    prop_vi_ = ibus_property_new("InputMode", PROP_TYPE_NORMAL, vi_label, "clak-vi", nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
+    ibus_property_set_symbol(prop_vi_, vi_symbol);
     ibus_prop_list_append(prop_list_, prop_vi_);
 
     IBusText* m_label = ibus_text_new_from_string("Kiểu gõ (Telex)");
     prop_method_ = ibus_property_new("clak.method", PROP_TYPE_NORMAL, m_label, "clak-tray-keyboard", nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
     ibus_prop_list_append(prop_list_, prop_method_);
+
+    IBusText* sp_label = ibus_text_new_from_string("Chính tả");
+    prop_spelling_ = ibus_property_new("clak.spelling", PROP_TYPE_TOGGLE, sp_label, "clak-tray-spelling-on", nullptr, TRUE, TRUE, PROP_STATE_CHECKED, nullptr);
+    ibus_prop_list_append(prop_list_, prop_spelling_);
+
+    IBusText* ac_label = ibus_text_new_from_string("Tự sửa");
+    prop_autocorrect_ = ibus_property_new("clak.autocorrect", PROP_TYPE_TOGGLE, ac_label, "clak-tray-autocorrect-on", nullptr, TRUE, TRUE, PROP_STATE_CHECKED, nullptr);
+    ibus_prop_list_append(prop_list_, prop_autocorrect_);
 
     IBusText* s_label = ibus_text_new_from_string("Cài đặt Clak...");
     prop_settings_ = ibus_property_new("clak.settings", PROP_TYPE_NORMAL, s_label, "clak-tray-settings", nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
@@ -538,9 +544,9 @@ gboolean ClakIbusSession::processKeyEvent(guint keyval, guint keycode, guint sta
             if (sc_c) clak_free_string(sc_c);
         }
         if (toggle_hotkey_.handleKey(toggle_key, is_release, shortcut)) {
-            ClakIbusRuntime::instance().toggleAppEnabled(editor_context_.appKey());
+            std::string app = editor_context_.appKey();
             reset(true);
-            syncProperties();
+            ClakIbusRuntime::instance().toggleAppEnabled(app);
             return TRUE;
         }
     }
@@ -652,10 +658,10 @@ gboolean ClakIbusSession::processKeyEvent(guint keyval, guint keycode, guint sta
 
 void ClakIbusSession::focusIn() {
     ClakIbusRuntime::instance().setActiveSession(this);
+    syncProperties(false);
     if (engine_ && prop_list_) {
         ibus_engine_register_properties(engine_, prop_list_);
     }
-    syncProperties();
 }
 
 void ClakIbusSession::focusOut() {
@@ -680,10 +686,10 @@ void ClakIbusSession::reset(bool force) {
 
 void ClakIbusSession::enable() {
     ClakIbusRuntime::instance().setActiveSession(this);
+    syncProperties(false);
     if (engine_ && prop_list_) {
         ibus_engine_register_properties(engine_, prop_list_);
     }
-    syncProperties();
 }
 
 void ClakIbusSession::disable() {
@@ -712,13 +718,25 @@ void ClakIbusSession::setSurroundingText(IBusText* text, guint cursor_pos, guint
 void ClakIbusSession::propertyActivate(const gchar* prop_name, guint) {
     if (!prop_name) return;
     std::string name(prop_name);
-    if (name == "clak.toggle_vi") {
-        ClakIbusRuntime::instance().toggleAppEnabled(editor_context_.appKey());
+    if (name == "InputMode" || name == "clak.toggle_vi") {
+        std::string app = editor_context_.appKey();
         reset(true);
+        ClakIbusRuntime::instance().toggleAppEnabled(app);
     } else if (name == "clak.method") {
         ClakIbusRuntime::instance().mutateAndSaveConfig([](ClakConfig* cfg) {
             int cur = clak_config_get_method(cfg);
             clak_config_set_method(cfg, (cur + 1) % kMethodCount);
+        });
+    } else if (name == "clak.spelling") {
+        ClakIbusRuntime::instance().mutateAndSaveConfig([](ClakConfig* cfg) {
+            bool next = !clak_config_get_spelling(cfg);
+            clak_config_set_spelling(cfg, next);
+            clak_config_set_auto_restore(cfg, next);
+        });
+    } else if (name == "clak.autocorrect") {
+        ClakIbusRuntime::instance().mutateAndSaveConfig([](ClakConfig* cfg) {
+            bool next = !clak_config_get_autocorrect(cfg);
+            clak_config_set_autocorrect(cfg, next);
         });
     } else if (name == "clak.settings") {
         const char* home = std::getenv("HOME");
@@ -731,7 +749,7 @@ void ClakIbusSession::propertyActivate(const gchar* prop_name, guint) {
     }
 }
 
-void ClakIbusSession::syncProperties() {
+void ClakIbusSession::syncProperties(bool push_update) {
     if (!engine_) return;
     auto& rt = ClakIbusRuntime::instance();
     bool vi_on = rt.isAppEnabled(editor_context_.appKey());
@@ -739,17 +757,28 @@ void ClakIbusSession::syncProperties() {
         ibus_property_set_label(prop_vi_, ibus_text_new_from_string(vi_on ? "Tiếng Việt (VI)" : "Tiếng Anh (EN)"));
         ibus_property_set_symbol(prop_vi_, ibus_text_new_from_string(vi_on ? "VI" : "EN"));
         ibus_property_set_icon(prop_vi_, vi_on ? "clak-vi" : "clak-en");
-        ibus_engine_update_property(engine_, prop_vi_);
+        if (push_update) ibus_engine_update_property(engine_, prop_vi_);
     }
     if (prop_method_) {
         int m = rt.config() ? clak_config_get_method(rt.config()) : 0;
         if (m < 0 || m >= kMethodCount) m = 0;
         std::string label = std::string("Kiểu gõ (") + kMethodNames[m] + ")";
         ibus_property_set_label(prop_method_, ibus_text_new_from_string(label.c_str()));
-        ibus_engine_update_property(engine_, prop_method_);
+        if (push_update) ibus_engine_update_property(engine_, prop_method_);
+    }
+    if (prop_spelling_) {
+        bool sp_on = rt.config() ? clak_config_get_spelling(rt.config()) : true;
+        ibus_property_set_state(prop_spelling_, sp_on ? PROP_STATE_CHECKED : PROP_STATE_UNCHECKED);
+        ibus_property_set_icon(prop_spelling_, sp_on ? "clak-tray-spelling-on" : "clak-tray-spelling-off");
+        if (push_update) ibus_engine_update_property(engine_, prop_spelling_);
+    }
+    if (prop_autocorrect_) {
+        bool ac_on = rt.config() ? clak_config_get_autocorrect(rt.config()) : true;
+        ibus_property_set_state(prop_autocorrect_, ac_on ? PROP_STATE_CHECKED : PROP_STATE_UNCHECKED);
+        ibus_property_set_icon(prop_autocorrect_, ac_on ? "clak-tray-autocorrect-on" : "clak-tray-autocorrect-off");
+        if (push_update) ibus_engine_update_property(engine_, prop_autocorrect_);
     }
 }
 
 } // namespace ibus_fe
 } // namespace clak
-

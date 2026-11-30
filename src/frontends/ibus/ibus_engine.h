@@ -36,7 +36,7 @@ public:
     void setSurroundingText(IBusText* text, guint cursor_pos, guint anchor_pos);
     void propertyActivate(const gchar* prop_name, guint prop_state);
 
-    void syncProperties();
+    void syncProperties(bool push_update = true);
 
 private:
     void syncConfig();
@@ -100,6 +100,8 @@ private:
     IBusPropList* prop_list_{nullptr};
     IBusProperty* prop_vi_{nullptr};
     IBusProperty* prop_method_{nullptr};
+    IBusProperty* prop_spelling_{nullptr};
+    IBusProperty* prop_autocorrect_{nullptr};
     IBusProperty* prop_settings_{nullptr};
 };
 
