@@ -14,14 +14,15 @@
 namespace clak {
 namespace ime {
 
-EditorContextDetector::EditorContextDetector(fcitx::InputContext* ic, SurroundingVerifier& verifier)
-    : ic_(ic), verifier_(verifier) {}
+EditorContextDetector::EditorContextDetector(QueryMetaFn query_meta, SurroundingVerifier& verifier)
+    : query_meta_(std::move(query_meta)), verifier_(verifier) {}
 
 std::string EditorContextDetector::appKey() const {
-    if (ic_ && !ic_->program().empty() && !de::isDesktopShell(ic_->program())) {
-        return ic_->program();
+    InputContextMeta meta = query_meta_ ? query_meta_() : InputContextMeta{};
+    if (!meta.program.empty() && !de::isDesktopShell(meta.program)) {
+        return meta.program;
     }
-    bool has_term_cap = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
+    bool has_term_cap = meta.is_terminal;
     platform::WindowInfo win = platform::getActiveWindow();
     if (!win.win_class.empty() && !de::isDesktopShell(win.win_class)) {
         if (!has_term_cap || apps::isTerminalApp(win.win_class)) {
@@ -31,21 +32,22 @@ std::string EditorContextDetector::appKey() const {
     if (has_term_cap) {
         return "terminal";
     }
-    if (ic_ && !ic_->program().empty() && !de::isDesktopShell(ic_->program())) {
-        return ic_->program();
+    if (!meta.program.empty() && !de::isDesktopShell(meta.program)) {
+        return meta.program;
     }
     return "default";
 }
 
 std::string EditorContextDetector::activeSite() {
-    uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
+    uint64_t now_us = platform::monotonicNowUs();
     if (now_us - last_site_check_us_ < config::kCacheCheckIntervalUs && !cached_site_.empty()) {
         return cached_site_;
     }
     last_site_check_us_ = now_us;
-    std::string fallback = (ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal))
+    InputContextMeta meta = query_meta_ ? query_meta_() : InputContextMeta{};
+    std::string fallback = meta.is_terminal
                                 ? "terminal"
-                                : ((ic_ && !ic_->program().empty() && !de::isDesktopShell(ic_->program())) ? ic_->program() : "");
+                                : ((!meta.program.empty() && !de::isDesktopShell(meta.program)) ? meta.program : "");
     platform::WindowInfo win = platform::getActiveWindow(fallback);
     std::string new_site = config::extractDomain(win.win_class, win.win_title);
     if (!new_site.empty() && !cached_site_.empty() && new_site != cached_site_) {
@@ -76,9 +78,10 @@ bool EditorContextDetector::isSteam() const {
 bool EditorContextDetector::isDraftJsEditor() {
     std::string site = activeSite();
     if (apps::isClaudeSite(site)) {
-        bool is_multiline = (ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Multiline));
-        if (!is_multiline && ic_ && ic_->surroundingText().isValid() &&
-            ic_->surroundingText().text().find('\n') != std::string::npos) {
+        InputContextMeta meta = query_meta_ ? query_meta_() : InputContextMeta{};
+        bool is_multiline = meta.is_multiline;
+        if (!is_multiline && meta.surrounding.isValid() &&
+            meta.surrounding.text.find('\n') != std::string::npos) {
             is_multiline = true;
         }
         return !is_multiline;
@@ -86,17 +89,17 @@ bool EditorContextDetector::isDraftJsEditor() {
     return verifier_.isDraftJsEditor(site);
 }
 
-bool EditorContextDetector::looksLikeUrlAutofill(const fcitx::SurroundingText& surr) {
+bool EditorContextDetector::looksLikeUrlAutofill(const platform::SurroundingSnapshot& surr) {
     if (!surr.isValid()) return false;
-    const std::string& text = surr.text();
+    const std::string& text = surr.text;
     if (text.empty()) return false;
 
-    unsigned int cursor = surr.cursor();
-    unsigned int anchor = surr.anchor();
+    size_t cursor = surr.cursor;
+    size_t anchor = surr.anchor;
     if (cursor == anchor) return false;
 
-    unsigned int sel_start = std::min(anchor, cursor);
-    unsigned int sel_end = std::max(anchor, cursor);
+    size_t sel_start = std::min(anchor, cursor);
+    size_t sel_end = std::max(anchor, cursor);
     if (sel_start == 0 || sel_end != text.size()) return false;
 
     for (size_t i = 0; i < text.size(); ++i) {

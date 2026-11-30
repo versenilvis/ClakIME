@@ -24,7 +24,18 @@ namespace ime {
 ClakState::ClakState(ClakEngine* engine, fcitx::InputContext* ic)
     : engine_(engine),
       ic_(ic),
-      editor_context_(ic, verifier_),
+      editor_context_(
+          [ic]() {
+              InputContextMeta meta;
+              if (ic) {
+                  meta.program = ic->program();
+                  meta.is_terminal = ic->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
+                  meta.is_multiline = ic->capabilityFlags().test(fcitx::CapabilityFlag::Multiline);
+                  meta.surrounding = toSnapshot(ic->surroundingText());
+              }
+              return meta;
+          },
+          verifier_),
       hotkey_handler_(
           engine,
           ic,
@@ -525,9 +536,9 @@ void ClakState::finishUinputDeletion(uint64_t rtt_us) {
 void ClakState::replayBufferedKeys(const std::string& initial_batch) {
     key_buffer_.replay(
         initial_batch,
-        [this](const fcitx::Key& k) { return handleKey(k); },
+        [this](const platform::KeyEventInfo& k) { return handleKey(toFcitxKey(k)); },
         [this](const std::string& s) { doCommitDirect(s); },
-        [this](const fcitx::Key& k) { if (ic_) ic_->forwardKey(k); },
+        [this](const platform::KeyEventInfo& k) { if (ic_) ic_->forwardKey(toFcitxKey(k)); },
         [this]() { return isDeleting(); },
         nullptr
     );
@@ -642,8 +653,12 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
             case CLAK_CMD_START_CUSTOM_DELETION: {
                 if (currentProfile() && engine_ && engine_->instance()) {
                     currentProfile()->startCustomDeletion(
-                        engine_->instance()->eventLoop(),
-                        ic_,
+                        makeFcitxTimerScheduler(engine_->instance()->eventLoop()),
+                        [this](uint32_t sym, uint32_t keycode, bool is_release) {
+                            if (ic_) {
+                                ic_->forwardKey(fcitx::Key(static_cast<fcitx::KeySym>(sym), fcitx::KeyStates(), keycode), is_release);
+                            }
+                        },
                         cmd.count,
                         cmd.text ? cmd.text : "",
                         [this](const std::string& str) { doCommitDirect(str); },
@@ -677,7 +692,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     std::string fallback = (ic_ && !ic_->program().empty()) ? ic_->program() : "";
     modal_handler_.updateStatus(fallback);
-    if (modal_handler_.handleKey(key, [this]() { reset(); })) {
+    if (modal_handler_.handleKey(toKeyInfo(key), [this]() { reset(); })) {
         return false;
     }
 
@@ -814,7 +829,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
             !is_surr_lag_replaying_ &&
             surr_lag_retries_ < 4 &&
             engine_ && engine_->instance() && std::string(ic_->frontend()) != "mock") {
-            key_buffer_.push(key);
+            key_buffer_.push(toKeyInfo(key));
             surr_lag_retries_++;
             uint64_t elapsed_us = (now_us >= last_commit_time_us_) ? (now_us - last_commit_time_us_) : 0;
             uint64_t delay_us = (elapsed_us < 10000) ? (10000 - elapsed_us) : 4000;
@@ -838,7 +853,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
         surr_lag_retries_ = 0;
         bool was_draft = verifier_.isDraftJsEditorDirect();
-        verifier_.verify(surr);
+        verifier_.verify(toSnapshot(surr));
         if (!was_draft && verifier_.isDraftJsEditorDirect()) {
             pacing_engine_.onIncident(pacing::PacingGroup::WebDraftJs,
                                       pacing::IncidentType::SurroundingMismatch,
@@ -859,7 +874,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     if (valid_surr) {
         surr_text = surr.text().c_str();
-        caret_tracker_.resolveEffectiveOffsets(surr, cursor, anchor);
+        caret_tracker_.resolveEffectiveOffsets(toSnapshot(surr), cursor, anchor);
     } else {
         caret_tracker_.reset();
         surr_text = nullptr;
@@ -961,8 +976,9 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     }
 
     if (!fixed_override) {
-        if (surr.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(surr)) {
-            uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(surr) ? 60u : 40u;
+        auto snap = toSnapshot(surr);
+        if (snap.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
+            uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(snap) ? 60u : 40u;
             pacing.post_delay_ms = std::max(pacing.post_delay_ms, settle_delay);
         } else if (de::isKdeSession()) {
             pacing.post_delay_ms = std::max(pacing.post_delay_ms, 12u);
@@ -1062,7 +1078,7 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
     std::string app = appKey();
     const auto& key = keyEvent.key();
 
-    if (repeat_handler_.heldKey().sym() != 0 && keyEvent.isRelease()) {
+    if (repeat_handler_.heldKey().sym != 0 && keyEvent.isRelease()) {
         repeat_handler_.cancel();
     }
     syncConfig();
@@ -1100,7 +1116,7 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
                                 ? "terminal"
                                 : ((ic_ && !ic_->program().empty() && !de::isDesktopShell(ic_->program())) ? ic_->program() : "");
     modal_handler_.updateStatus(fallback);
-    if (modal_handler_.handleKey(key, [this]() { reset(); })) {
+    if (modal_handler_.handleKey(toKeyInfo(key), [this]() { reset(); })) {
         return;
     }
 
@@ -1159,7 +1175,7 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
     }
 
     if (ic_) {
-        caret_tracker_.onKeyEvent(sym, is_cursor_move, is_shift, has_ctrl_alt, is_special_nav, ic_->surroundingText());
+        caret_tracker_.onKeyEvent(sym, is_cursor_move, is_shift, has_ctrl_alt, is_special_nav, toSnapshot(ic_->surroundingText()));
     }
 
     if (has_ctrl_alt || is_cursor_move || is_special_nav) {
@@ -1237,7 +1253,7 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
         repeat_handler_.cancel();
         collision_stats_.buffered_key_interruptions++;
         if (surr_lag_timer_ && !is_surr_lag_replaying_) {
-            key_buffer_.push(key);
+            key_buffer_.push(toKeyInfo(key));
             keyEvent.filterAndAccept();
             return;
         }
@@ -1289,17 +1305,16 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
         if (sym >= 0x20 && sym < 0xff00 && !has_ctrl_alt && sym != FcitxKey_BackSpace &&
             ((!ic_ || std::string(ic_->frontend()) != "mock") || repeat_handler_.enableRepeatForMock())) {
             repeat_handler_.arm(
-                engine_->instance()->eventLoop(),
-                key,
-                [this](const fcitx::Key& k) {
+                makeFcitxTimerScheduler(engine_->instance()->eventLoop()),
+                toKeyInfo(key),
+                [this](const platform::KeyEventInfo& k) {
                     if (isDeleting()) {
                         repeat_handler_.defer(10000);
                         return;
                     }
-                    if (!handleKey(k)) {
-                        std::string str = fcitx::Key::keySymToUTF8(k.sym());
-                        if (!str.empty()) {
-                            doCommitString(str);
+                    if (!handleKey(toFcitxKey(k))) {
+                        if (!k.utf8.empty()) {
+                            doCommitString(k.utf8);
                         }
                     }
                 }

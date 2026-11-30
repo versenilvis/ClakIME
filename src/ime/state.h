@@ -15,6 +15,7 @@
 #include "caret_tracker.h"
 #include "editor_context.h"
 #include "hotkey_handler.h"
+#include "ime/fcitx_bridge.h"
 #include "apps/app_profile.h"
 
 namespace clak {
@@ -38,7 +39,7 @@ public:
   void syncConfig();
   bool shouldUseUinput(bool use_surrounding, uint32_t action_type, const fcitx::SurroundingText& surr);
   bool isAutofillCertain(const fcitx::SurroundingText& surr);
-  static bool looksLikeUrlAutofill(const fcitx::SurroundingText& surr) { return EditorContextDetector::looksLikeUrlAutofill(surr); }
+  static bool looksLikeUrlAutofill(const fcitx::SurroundingText& surr) { return EditorContextDetector::looksLikeUrlAutofill(toSnapshot(surr)); }
 
   bool isDeleting() const { return rust_session_ ? clak_session_is_deleting(rust_session_) : false; }
   bool isSelectionDeletion() const { return is_selection_deletion_; }
@@ -66,7 +67,7 @@ public:
   void observeTransactionLatency(uint64_t elapsed_us);
   void onRepeatTimer() { repeat_handler_.onTimer(); }
   bool isRepeating() const { return repeat_handler_.isRepeating(); }
-  fcitx::Key heldKey() const { return repeat_handler_.heldKey(); }
+  fcitx::Key heldKey() const { return toFcitxKey(repeat_handler_.heldKey()); }
   void cancelRepeat() { repeat_handler_.cancel(); }
   void flushCollisionStats();
   void onDeactivate();

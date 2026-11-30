@@ -3,14 +3,12 @@
 #include "window/window_info.h"
 #include "apps/modal_editor.h"
 #include "utils/log.h"
-#include <fcitx-utils/event.h>
-#include <fcitx-utils/keysym.h>
 
 namespace clak {
 namespace ime {
 
 void ModalHandler::updateStatus(const std::string& fallback_program) {
-    uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
+    uint64_t now_us = platform::monotonicNowUs();
     if (now_us - last_editor_check_us_ < config::kCacheCheckIntervalUs) {
         return;
     }
@@ -31,21 +29,19 @@ void ModalHandler::reset() {
     last_editor_check_us_ = 0;
 }
 
-bool ModalHandler::handleKey(const fcitx::Key& key, const std::function<void()>& on_reset) {
+bool ModalHandler::handleKey(const platform::KeyEventInfo& key, const std::function<void()>& on_reset) {
     if (!is_modal_editor_) {
         return false;
     }
 
-    bool has_ctrl_alt = key.states().test(fcitx::KeyState::Ctrl) ||
-                        key.states().test(fcitx::KeyState::Alt) ||
-                        key.states().test(fcitx::KeyState::Super);
-    bool has_ctrl = key.states().test(fcitx::KeyState::Ctrl);
-    fcitx::KeySym sym = key.sym();
-    std::string key_str = fcitx::Key::keySymToUTF8(sym);
+    bool has_ctrl_alt = key.hasCtrlAlt();
+    bool has_ctrl = key.ctrl;
+    uint32_t sym = key.sym;
+    const std::string& key_str = key.utf8;
 
     if (editor_mode_ == EditorMode::INSERT) {
-        if (sym == FcitxKey_Escape ||
-            (has_ctrl && (sym == FcitxKey_bracketleft || sym == FcitxKey_c || sym == FcitxKey_C))) {
+        if (sym == platform::kSymEscape ||
+            (has_ctrl && (sym == '[' || sym == 'c' || sym == 'C'))) {
             editor_mode_ = EditorMode::NORMAL;
             if (on_reset) on_reset();
             utils::clakLog("editor mode -> NORMAL (via " + key_str + ")");
@@ -55,9 +51,9 @@ bool ModalHandler::handleKey(const fcitx::Key& key, const std::function<void()>&
     }
 
     if (editor_mode_ == EditorMode::COMMAND) {
-        if (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter ||
-            sym == FcitxKey_Escape ||
-            (has_ctrl && (sym == FcitxKey_bracketleft || sym == FcitxKey_c || sym == FcitxKey_C))) {
+        if (sym == platform::kSymReturn || sym == platform::kSymKpEnter ||
+            sym == platform::kSymEscape ||
+            (has_ctrl && (sym == '[' || sym == 'c' || sym == 'C'))) {
             editor_mode_ = EditorMode::NORMAL;
             if (on_reset) on_reset();
             utils::clakLog("editor mode -> NORMAL (via " + key_str + ")");
@@ -70,19 +66,19 @@ bool ModalHandler::handleKey(const fcitx::Key& key, const std::function<void()>&
 
     // normal mode
     if (!has_ctrl_alt) {
-        if (sym == FcitxKey_colon || sym == FcitxKey_slash || sym == FcitxKey_question) {
+        if (sym == ':' || sym == '/' || sym == '?') {
             editor_mode_ = EditorMode::COMMAND;
             if (on_reset) on_reset();
             utils::clakLog("editor mode -> COMMAND (via " + key_str + ")");
             return true;
         }
-        if (sym == FcitxKey_i || sym == FcitxKey_I ||
-            sym == FcitxKey_a || sym == FcitxKey_A ||
-            sym == FcitxKey_o || sym == FcitxKey_O ||
-            sym == FcitxKey_c || sym == FcitxKey_C ||
-            sym == FcitxKey_s || sym == FcitxKey_S ||
-            sym == FcitxKey_R ||
-            sym == FcitxKey_Insert || sym == FcitxKey_KP_Insert) {
+        if (sym == 'i' || sym == 'I' ||
+            sym == 'a' || sym == 'A' ||
+            sym == 'o' || sym == 'O' ||
+            sym == 'c' || sym == 'C' ||
+            sym == 's' || sym == 'S' ||
+            sym == 'R' ||
+            sym == 0xff63 || sym == 0xff9e) {
             editor_mode_ = EditorMode::INSERT;
             if (on_reset) on_reset();
             utils::clakLog("editor mode -> INSERT (via " + key_str + ")");

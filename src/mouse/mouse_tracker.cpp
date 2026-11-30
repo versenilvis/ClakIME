@@ -27,8 +27,8 @@ const struct libinput_interface s_interface = {
 };
 } // namespace
 
-MouseTracker::MouseTracker(fcitx::EventLoop& eventLoop, ClickCallback callback)
-    : event_loop_(eventLoop), callback_(std::move(callback)) {
+MouseTracker::MouseTracker(const platform::IoWatchSchedulerFn& schedule_io, ClickCallback callback)
+    : callback_(std::move(callback)) {
     udev_ = udev_new();
     if (!udev_) {
         utils::clakLog("mouse_tracker: failed to create udev context");
@@ -62,14 +62,9 @@ MouseTracker::MouseTracker(fcitx::EventLoop& eventLoop, ClickCallback callback)
         return;
     }
 
-    io_event_ = event_loop_.addIOEvent(
-        li_fd_,
-        fcitx::IOEventFlag::In,
-        [this](fcitx::EventSourceIO*, int, fcitx::IOEventFlags) {
-            processEvents();
-            return true;
-        }
-    );
+    if (schedule_io) {
+        io_event_ = schedule_io(li_fd_, [this]() { processEvents(); });
+    }
 
     available_ = true;
     utils::clakLog("mouse_tracker: initialized successfully on seat0");

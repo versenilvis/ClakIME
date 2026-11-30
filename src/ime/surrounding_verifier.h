@@ -1,7 +1,7 @@
 #ifndef CLAK_IME_SURROUNDING_VERIFIER_H
 #define CLAK_IME_SURROUNDING_VERIFIER_H
 
-#include <fcitx/inputcontext.h>
+#include "platform/types.h"
 #include <string>
 #include <cstddef>
 
@@ -21,7 +21,7 @@ public:
   SurroundingVerifier() = default;
 
   void setExpectation(const std::string& wordBefore, size_t delChars, const std::string& added);
-  void verify(const fcitx::SurroundingText& surr);
+  void verify(const platform::SurroundingSnapshot& surr);
   void reset(bool hard_reset = false);
 
   bool isPending() const { return verify_.pending; }
@@ -41,9 +41,9 @@ public:
   bool isDraftJsEditorDirect() const { return is_draftjs_editor_; }
   void setDraftJsEditor(bool val) { is_draftjs_editor_ = val; }
 
-  static bool looksLikeMessengerComposer(const fcitx::SurroundingText& surr);
-  static bool looksLikeFacebookComposer(const fcitx::SurroundingText& surr);
-  static bool isFirstWordOfMessage(const fcitx::SurroundingText& surr);
+  static bool looksLikeMessengerComposer(const platform::SurroundingSnapshot& surr);
+  static bool looksLikeFacebookComposer(const platform::SurroundingSnapshot& surr);
+  static bool isFirstWordOfMessage(const platform::SurroundingSnapshot& surr);
 
 private:
   PendingVerify verify_;

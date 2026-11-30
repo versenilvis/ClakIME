@@ -17,49 +17,44 @@ uint64_t RepeatHandler::repeatIntervalUs() {
     return de::getRepeatIntervalUs();
 }
 
-void RepeatHandler::arm(fcitx::EventLoop& event_loop, const fcitx::Key& key, std::function<void(const fcitx::Key&)> callback) {
-    if (is_repeating_ && held_key_.sym() == key.sym()) {
+void RepeatHandler::arm(const platform::TimerSchedulerFn& schedule_timer,
+                        const platform::KeyEventInfo& key,
+                        std::function<void(const platform::KeyEventInfo&)> callback) {
+    if (is_repeating_ && held_key_.sym == key.sym) {
         return;
     }
+    schedule_timer_ = schedule_timer;
     held_key_ = key;
     is_repeating_ = false;
     callback_ = std::move(callback);
-    uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
+    if (!schedule_timer_) return;
+    uint64_t now_us = platform::monotonicNowUs();
     uint64_t delay_us = repeatDelayUs();
-    repeat_timer_ = event_loop.addTimeEvent(
-        CLOCK_MONOTONIC,
-        now_us + delay_us,
-        1000,
-        [this](fcitx::EventSourceTime*, uint64_t) {
-            onTimer();
-            return true;
-        }
-    );
+    repeat_timer_ = schedule_timer_(now_us + delay_us, [this]() { onTimer(); });
 }
 
 void RepeatHandler::cancel() {
     if (repeat_timer_) {
         repeat_timer_.reset();
     }
-    held_key_ = fcitx::Key();
+    schedule_timer_ = nullptr;
+    held_key_ = platform::KeyEventInfo{};
     is_repeating_ = false;
     callback_ = nullptr;
 }
 
 void RepeatHandler::defer(uint64_t delay_us) {
-    if (repeat_timer_) {
-        uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
-        repeat_timer_->setTime(now_us + delay_us);
-        repeat_timer_->setAccuracy(1000);
-        repeat_timer_->setOneShot();
+    if (repeat_timer_ && schedule_timer_) {
+        uint64_t now_us = platform::monotonicNowUs();
+        repeat_timer_ = schedule_timer_(now_us + delay_us, [this]() { onTimer(); });
     }
 }
 
 void RepeatHandler::onTimer() {
-    if (held_key_.sym() == 0) return;
+    if (held_key_.sym == 0) return;
 
     if (!is_repeating_) {
-        utils::clakLog("onRepeatTimer: start repeat sym=" + std::to_string(held_key_.sym()));
+        utils::clakLog("onRepeatTimer: start repeat sym=" + std::to_string(held_key_.sym));
         is_repeating_ = true;
     }
 
@@ -67,11 +62,9 @@ void RepeatHandler::onTimer() {
         callback_(held_key_);
     }
 
-    if (repeat_timer_ && held_key_.sym() != 0) {
-        uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
-        repeat_timer_->setTime(now_us + repeatIntervalUs());
-        repeat_timer_->setAccuracy(1000);
-        repeat_timer_->setOneShot();
+    if (repeat_timer_ && schedule_timer_ && held_key_.sym != 0) {
+        uint64_t now_us = platform::monotonicNowUs();
+        repeat_timer_ = schedule_timer_(now_us + repeatIntervalUs(), [this]() { onTimer(); });
     }
 }
 

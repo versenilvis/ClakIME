@@ -1,6 +1,5 @@
 #include "caret_tracker.h"
 #include "utils/text_utils.h"
-#include <fcitx-utils/keysym.h>
 
 namespace clak {
 namespace ime {
@@ -11,26 +10,26 @@ void CaretTracker::onKeyEvent(
     bool is_shift,
     bool has_ctrl_alt,
     bool is_special_nav,
-    const fcitx::SurroundingText& surr
+    const platform::SurroundingSnapshot& surr
 ) {
     if (is_cursor_move && !is_shift && !has_ctrl_alt) {
         if (surr.isValid()) {
-            size_t total_chars = utils::utf8CharCount(surr.text());
-            if (!cursor_tracked_ || surr.text() != last_tracked_text_) {
-                tracked_cursor_ = surr.cursor();
-                last_tracked_text_ = surr.text();
-                last_surr_cursor_ = surr.cursor();
+            size_t total_chars = utils::utf8CharCount(surr.text);
+            if (!cursor_tracked_ || surr.text != last_tracked_text_) {
+                tracked_cursor_ = surr.cursor;
+                last_tracked_text_ = surr.text;
+                last_surr_cursor_ = surr.cursor;
                 cursor_tracked_ = true;
             }
-            if (sym == FcitxKey_Home) {
+            if (sym == platform::kSymHome) {
                 tracked_cursor_ = 0;
-            } else if (sym == FcitxKey_End) {
+            } else if (sym == platform::kSymEnd) {
                 tracked_cursor_ = total_chars;
-            } else if (sym == FcitxKey_Left) {
+            } else if (sym == platform::kSymLeft) {
                 if (tracked_cursor_ > 0) {
                     tracked_cursor_--;
                 }
-            } else if (sym == FcitxKey_Right) {
+            } else if (sym == platform::kSymRight) {
                 if (tracked_cursor_ < total_chars) {
                     tracked_cursor_++;
                 }
@@ -42,23 +41,23 @@ void CaretTracker::onKeyEvent(
     }
 }
 
-void CaretTracker::resolveEffectiveOffsets(const fcitx::SurroundingText& surr, size_t& out_cursor, size_t& out_anchor) {
+void CaretTracker::resolveEffectiveOffsets(const platform::SurroundingSnapshot& surr, size_t& out_cursor, size_t& out_anchor) {
     if (surr.isValid()) {
-        size_t total_chars = utils::utf8CharCount(surr.text());
-        if (!cursor_tracked_ || surr.text() != last_tracked_text_) {
-            tracked_cursor_ = surr.cursor();
-            last_tracked_text_ = surr.text();
-            last_surr_cursor_ = surr.cursor();
+        size_t total_chars = utils::utf8CharCount(surr.text);
+        if (!cursor_tracked_ || surr.text != last_tracked_text_) {
+            tracked_cursor_ = surr.cursor;
+            last_tracked_text_ = surr.text;
+            last_surr_cursor_ = surr.cursor;
             cursor_tracked_ = true;
         }
         if (tracked_cursor_ > total_chars) {
             tracked_cursor_ = total_chars;
         }
-        if (surr.cursor() != surr.anchor()) {
-            out_cursor = surr.cursor();
-            out_anchor = surr.anchor();
-            tracked_cursor_ = surr.cursor();
-            last_surr_cursor_ = surr.cursor();
+        if (surr.cursor != surr.anchor) {
+            out_cursor = surr.cursor;
+            out_anchor = surr.anchor;
+            tracked_cursor_ = surr.cursor;
+            last_surr_cursor_ = surr.cursor;
         } else {
             out_cursor = tracked_cursor_;
             out_anchor = tracked_cursor_;

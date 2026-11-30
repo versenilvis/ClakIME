@@ -1,7 +1,7 @@
 #ifndef CLAK_IME_CARET_TRACKER_H
 #define CLAK_IME_CARET_TRACKER_H
 
-#include <fcitx/inputcontext.h>
+#include "platform/types.h"
 #include <string>
 #include <cstddef>
 
@@ -12,8 +12,8 @@ class CaretTracker {
 public:
     CaretTracker() = default;
 
-    void onKeyEvent(uint32_t sym, bool is_cursor_move, bool is_shift, bool has_ctrl_alt, bool is_special_nav, const fcitx::SurroundingText& surr);
-    void resolveEffectiveOffsets(const fcitx::SurroundingText& surr, size_t& out_cursor, size_t& out_anchor);
+    void onKeyEvent(uint32_t sym, bool is_cursor_move, bool is_shift, bool has_ctrl_alt, bool is_special_nav, const platform::SurroundingSnapshot& surr);
+    void resolveEffectiveOffsets(const platform::SurroundingSnapshot& surr, size_t& out_cursor, size_t& out_anchor);
     void reset();
 
     size_t trackedCursor() const { return tracked_cursor_; }

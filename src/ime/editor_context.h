@@ -1,20 +1,27 @@
 #ifndef CLAK_IME_EDITOR_CONTEXT_H
 #define CLAK_IME_EDITOR_CONTEXT_H
 
-#include <fcitx/inputcontext.h>
+#include "platform/types.h"
+#include <functional>
 #include <string>
 #include <cstdint>
 #include "surrounding_verifier.h"
 
 namespace clak {
-
-class ClakEngine;
-
 namespace ime {
+
+struct InputContextMeta {
+    std::string program;
+    bool is_terminal{false};
+    bool is_multiline{false};
+    platform::SurroundingSnapshot surrounding;
+};
 
 class EditorContextDetector {
 public:
-    EditorContextDetector(fcitx::InputContext* ic, SurroundingVerifier& verifier);
+    using QueryMetaFn = std::function<InputContextMeta()>;
+
+    EditorContextDetector(QueryMetaFn query_meta, SurroundingVerifier& verifier);
 
     std::string appKey() const;
     std::string activeSite();
@@ -22,12 +29,12 @@ public:
     bool isGecko() const;
     bool isSteam() const;
     bool isDraftJsEditor();
-    static bool looksLikeUrlAutofill(const fcitx::SurroundingText& surr);
+    static bool looksLikeUrlAutofill(const platform::SurroundingSnapshot& surr);
 
     void reset();
 
 private:
-    fcitx::InputContext* ic_;
+    QueryMetaFn query_meta_;
     SurroundingVerifier& verifier_;
 
     uint64_t last_site_check_us_{0};

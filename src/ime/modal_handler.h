@@ -1,7 +1,7 @@
 #ifndef CLAK_IME_MODAL_HANDLER_H
 #define CLAK_IME_MODAL_HANDLER_H
 
-#include <fcitx-utils/key.h>
+#include "platform/types.h"
 #include <string>
 #include <functional>
 #include <cstdint>
@@ -24,7 +24,7 @@ public:
   EditorMode mode() const { return editor_mode_; }
 
   // returns true if key was handled/intercepted by modal editor mode logic
-  bool handleKey(const fcitx::Key& key, const std::function<void()>& on_reset);
+  bool handleKey(const platform::KeyEventInfo& key, const std::function<void()>& on_reset);
   void reset();
 
 private:

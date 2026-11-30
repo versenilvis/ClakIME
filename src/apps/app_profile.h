@@ -1,12 +1,11 @@
 #ifndef CLAK_APPS_APP_PROFILE_H
 #define CLAK_APPS_APP_PROFILE_H
 
+#include "platform/types.h"
 #include <string>
 #include <memory>
 #include <functional>
 #include <cstdint>
-#include <fcitx-utils/event.h>
-#include <fcitx/inputcontext.h>
 
 namespace clak {
 namespace apps {
@@ -44,15 +43,15 @@ public:
     // custom deletion pipeline (e.g. steam staggered timers)
     virtual bool hasCustomDeletion() const { return false; }
     virtual void startCustomDeletion(
-        fcitx::EventLoop& loop,
-        fcitx::InputContext* ic,
+        const platform::TimerSchedulerFn& schedule_timer,
+        const platform::ForwardKeyFn& forward_key,
         size_t count,
         const std::string& commit_str,
         std::function<void(const std::string&)> commit_fn,
         std::function<void()> on_completed
     ) {
-        (void)loop;
-        (void)ic;
+        (void)schedule_timer;
+        (void)forward_key;
         (void)count;
         (void)commit_str;
         (void)commit_fn;

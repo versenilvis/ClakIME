@@ -1,8 +1,8 @@
 #pragma once
 
+#include "platform/types.h"
 #include <functional>
 #include <memory>
-#include <fcitx-utils/event.h>
 
 struct libinput;
 struct udev;
@@ -15,18 +15,17 @@ class MouseTracker {
 public:
     using ClickCallback = std::function<void()>;
 
-    explicit MouseTracker(fcitx::EventLoop& eventLoop, ClickCallback callback);
+    explicit MouseTracker(const platform::IoWatchSchedulerFn& schedule_io, ClickCallback callback);
     ~MouseTracker();
 
     bool isAvailable() const { return available_; }
 
 private:
-    fcitx::EventLoop& event_loop_;
     ClickCallback callback_;
     struct udev* udev_{nullptr};
     struct libinput* li_{nullptr};
     int li_fd_{-1};
-    std::unique_ptr<fcitx::EventSourceIO> io_event_;
+    std::unique_ptr<platform::TimerHandle> io_event_;
     bool available_{false};
 
     void processEvents();

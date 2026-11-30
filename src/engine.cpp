@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "ime/fcitx_bridge.h"
 #include "mouse/mouse_tracker.h"
 #include "window/window_info.h"
 #include "uinput/uinput.h"
@@ -53,7 +54,7 @@ ClakEngine::ClakEngine(fcitx::Instance* instance)
   loadConfig();
   setupConfigWatcher();
   mouse_tracker_ = std::make_unique<mouse::MouseTracker>(
-    instance_->eventLoop(),
+    ime::makeFcitxIoScheduler(instance_->eventLoop()),
     [this]() {
       onMouseClick();
     });

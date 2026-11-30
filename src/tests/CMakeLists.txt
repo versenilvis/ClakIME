@@ -22,6 +22,7 @@ target_link_directories(clak_cpp_tests PRIVATE
 
 
 target_link_libraries(clak_cpp_tests PRIVATE
+    clak_platform
     GTest::gtest
     GTest::gtest_main
     Fcitx5::Core

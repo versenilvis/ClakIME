@@ -1,6 +1,5 @@
 #include "apps/steam.h"
 #include "utils/log.h"
-#include <fcitx-utils/keysym.h>
 
 namespace clak {
 namespace apps {
@@ -36,15 +35,15 @@ public:
     }
 
     void startCustomDeletion(
-        fcitx::EventLoop& loop,
-        fcitx::InputContext* ic,
+        const platform::TimerSchedulerFn& schedule_timer,
+        const platform::ForwardKeyFn& forward_key,
         size_t count,
         const std::string& commit_str,
         std::function<void(const std::string&)> commit_fn,
         std::function<void()> on_completed
     ) override {
         cancelCustomDeletion();
-        scheduleStep(loop, ic, count, 0, commit_str, std::move(commit_fn), std::move(on_completed));
+        scheduleStep(schedule_timer, forward_key, count, 0, commit_str, std::move(commit_fn), std::move(on_completed));
     }
 
     void cancelCustomDeletion() override {
@@ -61,60 +60,48 @@ public:
 
 private:
     void scheduleStep(
-        fcitx::EventLoop& loop,
-        fcitx::InputContext* ic,
+        const platform::TimerSchedulerFn& schedule_timer,
+        const platform::ForwardKeyFn& forward_key,
         size_t total_backspaces,
         size_t current_backspaces,
         std::string commit_str,
         std::function<void(const std::string&)> commit_fn,
         std::function<void()> on_completed
     ) {
-        if (!ic) return;
+        if (!forward_key || !schedule_timer) return;
 
         if (current_backspaces < total_backspaces) {
-            ic->forwardKey(fcitx::Key(FcitxKey_BackSpace), false);
-            ic->forwardKey(fcitx::Key(FcitxKey_BackSpace), true);
+            forward_key(platform::kSymBackSpace, 0, false);
+            forward_key(platform::kSymBackSpace, 0, true);
             size_t next_count = current_backspaces + 1;
 
-            uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
+            uint64_t now_us = platform::monotonicNowUs();
             if (next_count < total_backspaces) {
-                timer_ = loop.addTimeEvent(
-                    CLOCK_MONOTONIC,
+                timer_ = schedule_timer(
                     now_us + 2000,
-                    1000,
-                    [this, &loop, ic, total_backspaces, next_count,
+                    [this, schedule_timer, forward_key, total_backspaces, next_count,
                      commit_str = std::move(commit_str),
                      commit_fn = std::move(commit_fn),
-                     on_completed = std::move(on_completed)](fcitx::EventSourceTime*, uint64_t) mutable {
-                        scheduleStep(loop, ic, total_backspaces, next_count, std::move(commit_str), std::move(commit_fn), std::move(on_completed));
-                        return false;
+                     on_completed = std::move(on_completed)]() mutable {
+                        scheduleStep(schedule_timer, forward_key, total_backspaces, next_count, std::move(commit_str), std::move(commit_fn), std::move(on_completed));
                     });
-                if (timer_) {
-                    timer_->setOneShot();
-                }
             } else {
-                timer_ = loop.addTimeEvent(
-                    CLOCK_MONOTONIC,
+                timer_ = schedule_timer(
                     now_us + 8000,
-                    1000,
-                    [this, on_completed = std::move(on_completed)](fcitx::EventSourceTime*, uint64_t) {
+                    [this, on_completed = std::move(on_completed)]() {
                         cancelCustomDeletion();
                         // on_completed triggers clak_session_on_sentinel_received which commits pending_commit
                         if (on_completed) {
                             on_completed();
                         }
-                        return false;
                     });
-                if (timer_) {
-                    timer_->setOneShot();
-                }
             }
         }
     }
 
     uint32_t last_sym_{0};
     uint64_t last_time_us_{0};
-    std::unique_ptr<fcitx::EventSourceTime> timer_;
+    std::unique_ptr<platform::TimerHandle> timer_;
 };
 
 } // namespace

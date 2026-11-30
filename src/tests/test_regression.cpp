@@ -1527,22 +1527,22 @@ TEST_F(RegressionCorpusTest, test_regression_messenger_composer_shape_and_settle
 
     // empty placeholder with \n
     ic.setSurrounding("\n", 0, 0);
-    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(ic.surroundingText()));
-    EXPECT_TRUE(ime::SurroundingVerifier::isFirstWordOfMessage(ic.surroundingText()));
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(ime::toSnapshot(ic.surroundingText())));
+    EXPECT_TRUE(ime::SurroundingVerifier::isFirstWordOfMessage(ime::toSnapshot(ic.surroundingText())));
 
     // first word of message with \n\n after cursor
     ic.setSurrounding("xin\n\n", 3, 3);
-    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(ic.surroundingText()));
-    EXPECT_TRUE(ime::SurroundingVerifier::isFirstWordOfMessage(ic.surroundingText()));
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(ime::toSnapshot(ic.surroundingText())));
+    EXPECT_TRUE(ime::SurroundingVerifier::isFirstWordOfMessage(ime::toSnapshot(ic.surroundingText())));
 
     // subsequent words of message
     ic.setSurrounding("xin chao cac ban\n\n", 16, 16);
-    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(ic.surroundingText()));
-    EXPECT_FALSE(ime::SurroundingVerifier::isFirstWordOfMessage(ic.surroundingText()));
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(ime::toSnapshot(ic.surroundingText())));
+    EXPECT_FALSE(ime::SurroundingVerifier::isFirstWordOfMessage(ime::toSnapshot(ic.surroundingText())));
 
     // facebook post box ending with \n\n
     ic.setSurrounding("hom nay troi dep qua\n\n", 20, 20);
-    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeFacebookComposer(ic.surroundingText()));
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeFacebookComposer(ime::toSnapshot(ic.surroundingText())));
 }
 
 TEST_F(RegressionCorpusTest, test_regression_fixed_delay_env_override_locks_pacing) {
