@@ -1,6 +1,7 @@
 #include "ibus_runtime.h"
 #include "ibus_bridge.h"
 #include "ibus_engine.h"
+#include "platform/last_frontend.h"
 #include "platform/log.h"
 #include "platform/uinput.h"
 
@@ -43,6 +44,7 @@ ClakIbusRuntime::~ClakIbusRuntime() {
 }
 
 void ClakIbusRuntime::init() {
+    platform::recordLastFrontend("ibus");
     uinput::UinputTool::instance();
     reloadConfig();
     setupConfigWatcher();

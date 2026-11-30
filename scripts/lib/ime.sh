@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
 # shared ime detection, daemon reload, bundle installation, and app compatibility helpers
 
-# auto-detect active or installed ime framework, defaulting to fcitx5 when neither is present
+read_last_frontend() {
+    local f="${XDG_DATA_HOME:-${HOME}/.local/share}/clak/last_frontend"
+    if [ -f "$f" ]; then
+        tr -d ' \r\n' < "$f" 2>/dev/null || true
+    fi
+}
+
+record_last_frontend() {
+    local fe="$1"
+    [ "$fe" = "fcitx5" ] || [ "$fe" = "ibus" ] || return 0
+    local dir="${XDG_DATA_HOME:-${HOME}/.local/share}/clak"
+    mkdir -p "$dir"
+    printf '%s\n' "$fe" > "${dir}/last_frontend"
+}
+
+# auto-detect active, last-used, or installed ime framework, defaulting to fcitx5
 detect_ime_framework() {
     local pref="${1:-auto}"
     if [ "$pref" = "fcitx5" ] || [ "$pref" = "ibus" ]; then
@@ -9,16 +24,27 @@ detect_ime_framework() {
         return 0
     fi
 
-    local uid
+    local uid fcitx_running=0 ibus_running=0
     uid=$(id -u)
-    if pgrep -u "$uid" -x fcitx5 >/dev/null 2>&1; then
+    pgrep -u "$uid" -x fcitx5 >/dev/null 2>&1 && fcitx_running=1
+    pgrep -u "$uid" -x ibus-daemon >/dev/null 2>&1 && ibus_running=1
+
+    if [ "$fcitx_running" -eq 1 ] && [ "$ibus_running" -eq 0 ]; then
         echo "fcitx5"
         return 0
     fi
-    if pgrep -u "$uid" -x ibus-daemon >/dev/null 2>&1; then
+    if [ "$ibus_running" -eq 1 ] && [ "$fcitx_running" -eq 0 ]; then
         echo "ibus"
         return 0
     fi
+
+    local last_fe
+    last_fe=$(read_last_frontend)
+    if [ "$last_fe" = "fcitx5" ] || [ "$last_fe" = "ibus" ]; then
+        echo "$last_fe"
+        return 0
+    fi
+
     if command -v fcitx5 >/dev/null 2>&1; then
         echo "fcitx5"
         return 0

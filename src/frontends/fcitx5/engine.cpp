@@ -3,6 +3,7 @@
 #include "platform/mouse_tracker.h"
 #include "platform/window_info.h"
 #include "platform/uinput.h"
+#include "platform/last_frontend.h"
 
 #include "platform/log.h"
 #include <sys/inotify.h>
@@ -53,6 +54,7 @@ ClakEngine::ClakEngine(fcitx::Instance* instance)
   uinput::UinputTool::instance();
   loadConfig();
   setupConfigWatcher();
+  platform::recordLastFrontend("fcitx5");
   mouse_tracker_ = std::make_unique<mouse::MouseTracker>(
     ime::makeFcitxIoScheduler(instance_->eventLoop()),
     [this]() {

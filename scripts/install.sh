@@ -1148,6 +1148,7 @@ run_install() {
     # save installed version and scripts for offline update/uninstall
     install -d -m 755 "${HOME}/.local/share/clak/lib"
     echo "$tag_name" > "${HOME}/.local/share/clak/version"
+    record_last_frontend "$ime_framework"
     if [ -f "${script_dir}/update.sh" ]; then
         install -m 755 "${script_dir}/update.sh" "${HOME}/.local/share/clak/update.sh" 2>/dev/null || true
     fi
