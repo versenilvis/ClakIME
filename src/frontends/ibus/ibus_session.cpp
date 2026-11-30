@@ -1,4 +1,5 @@
 #include "ibus_engine.h"
+#include "ibus_bridge.h"
 #include "ibus_runtime.h"
 #include "apps/browser.h"
 #include "apps/sites.h"
