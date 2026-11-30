@@ -9,28 +9,43 @@ dry_run=0
 demo_uinput=0
 skip_uinput=0
 target_mode="user"
+ime_preference="auto"
 tmp_dir=""
+tmp_lib_dir=""
 
-# load shared path helpers if available
+# load shared helpers (local repo, ~/.local/share/clak/lib, or raw github for curl|bash)
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
-if [ -n "$script_dir" ] && [ -f "${script_dir}/lib/paths.sh" ]; then
-    source "${script_dir}/lib/paths.sh"
-else
-    get_system_addon_dirs() {
-        echo "/usr/lib/fcitx5"
-        echo "/usr/lib/x86_64-linux-gnu/fcitx5"
-        echo "/usr/lib64/fcitx5"
-        echo "/usr/local/lib/fcitx5"
-    }
-    get_user_addon_dirs() {
-        echo "${HOME}/.local/lib/fcitx5"
-        echo "${HOME}/.local/lib/x86_64-linux-gnu/fcitx5"
-    }
-fi
+
+load_clak_libs() {
+    local base_url="https://raw.githubusercontent.com/versenilvis/ClakIME/main/scripts/lib"
+    local lib
+    for lib in paths.sh ui.sh ime.sh; do
+        if [ -n "$script_dir" ] && [ -f "${script_dir}/lib/${lib}" ]; then
+            source "${script_dir}/lib/${lib}"
+        elif [ -f "${HOME}/.local/share/clak/lib/${lib}" ]; then
+            source "${HOME}/.local/share/clak/lib/${lib}"
+        else
+            [ -z "$tmp_lib_dir" ] && tmp_lib_dir=$(mktemp -d)
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL "${base_url}/${lib}" -o "${tmp_lib_dir}/${lib}"
+            elif command -v wget >/dev/null 2>&1; then
+                wget -qO "${tmp_lib_dir}/${lib}" "${base_url}/${lib}"
+            else
+                echo "Lỗi: cần curl hoặc wget để tải thư viện hỗ trợ." >&2
+                exit 1
+            fi
+            source "${tmp_lib_dir}/${lib}"
+        fi
+    done
+}
+load_clak_libs
 
 cleanup() {
     if [ -n "${tmp_dir:-}" ] && [ -d "$tmp_dir" ]; then
         rm -rf "$tmp_dir"
+    fi
+    if [ -n "${tmp_lib_dir:-}" ] && [ -d "$tmp_lib_dir" ]; then
+        rm -rf "$tmp_lib_dir"
     fi
 }
 trap cleanup EXIT INT TERM
@@ -55,6 +70,12 @@ for arg in "$@"; do
         --user|-u)
             target_mode="user"
             ;;
+        --fcitx5)
+            ime_preference="fcitx5"
+            ;;
+        --ibus)
+            ime_preference="ibus"
+            ;;
         --tag=*)
             release_tag="${arg#*=}"
             ;;
@@ -67,230 +88,14 @@ for arg in "$@"; do
             echo "      --demo-uinput          Giả lập tình huống cần cấu hình quyền /dev/uinput"
             echo "  -u, --user                 Cài vào thư mục người dùng (~/.local) [mặc định, không cần sudo]"
             echo "  -s, --system               Cài vào toàn hệ thống (/usr) [sẽ hỏi sudo khi chép file]"
+            echo "      --fcitx5               Ưu tiên cấu hình cho Fcitx5"
+            echo "      --ibus                 Ưu tiên cấu hình cho IBus"
             echo "      --tag=<phiên bản>      Chỉ định phiên bản release cần cài (ví dụ: v0.1.0)"
             echo "  -h, --help                 Hiển thị trợ giúp này"
             exit 0
             ;;
     esac
 done
-
-# visual palette and terminal formatting
-c_reset="\033[0m"
-c_dim="\033[38;5;244m"
-c_bold="\033[1m"
-c_cyan="\033[1;36m"
-c_blue="\033[1;34m"
-c_green="\033[1;32m"
-c_yellow="\033[1;33m"
-c_purple="\033[1;35m"
-c_red="\033[1;31m"
-c_gray="\033[38;5;240m"
-c_accent="\033[38;5;75m"
-
-sep="${c_gray}│${c_reset}"
-lbl_check="${c_blue}KIỂM TRA${c_reset}"
-lbl_fetch="${c_yellow}TẢI VỀ  ${c_reset}"
-lbl_install="${c_green}CÀI ĐẶT ${c_reset}"
-lbl_uinput="${c_purple}UINPUT  ${c_reset}"
-lbl_fcitx="${c_cyan}FCITX5  ${c_reset}"
-lbl_de="${c_purple}MÔI TRƯỜNG${c_reset}"
-lbl_jb="${c_cyan}JETBRAINS ${c_reset}"
-lbl_wps="${c_yellow}WPS     ${c_reset}"
-lbl_steam="${c_blue}STEAM   ${c_reset}"
-lbl_warn="${c_yellow}LƯU Ý   ${c_reset}"
-lbl_err="${c_red}LỖI     ${c_reset}"
-
-# format timestamp
-get_ts() {
-    printf "%b[%s]%b" "$c_dim" "$(date +%T)" "$c_reset"
-}
-
-# formatted log line
-log_step() {
-    local lbl="$1"
-    local msg="$2"
-    printf "%s %b %b %b\n" "$(get_ts)" "$lbl" "$sep" "$msg"
-}
-
-# in-place animated spinner with percentage
-spin_step() {
-    local text="$1"
-    local duration="${2:-0.5}"
-    if [ ! -t 1 ]; then
-        return
-    fi
-    local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
-    for ((pct=0; pct<=100; pct+=10)); do
-        local f=${frames[(pct / 10) % 10]}
-        printf "\r\033[38;5;75m%s\033[0m \033[1;36m%3d%%\033[0m \033[38;5;244m%s\033[0m\033[K" "$f" "$pct" "$text"
-        sleep 0.04
-    done
-    printf "\r\033[K"
-}
-
-# in-place animated download spinner with percentage and kb counter
-spin_download() {
-    local text="$1"
-    local total_kb="${2:-0}"
-    local track_pid="${3:-}"
-    local track_file="${4:-}"
-
-    if [ ! -t 1 ]; then
-        if [ -n "$track_pid" ]; then
-            wait "$track_pid" 2>/dev/null || true
-        fi
-        return
-    fi
-
-    local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
-
-    if [ -n "$track_pid" ] && [ -n "$track_file" ]; then
-        local i=0
-        while kill -0 "$track_pid" 2>/dev/null; do
-            local f=${frames[i % 10]}
-            local cur_bytes=0
-            if [ -f "$track_file" ]; then
-                cur_bytes=$(wc -c < "$track_file" 2>/dev/null || echo 0)
-            fi
-            local cur_kb=$((cur_bytes / 1024))
-            if [ "$total_kb" -gt 0 ]; then
-                local pct=$((cur_kb * 100 / total_kb))
-                [ $pct -gt 99 ] && pct=99
-                printf "\r\033[38;5;75m%s\033[0m \033[1;36m%3d%%\033[0m \033[38;5;244m%s (%d/%d KB)\033[0m\033[K" \
-                    "$f" "$pct" "$text" "$cur_kb" "$total_kb"
-            else
-                printf "\r\033[38;5;75m%s\033[0m \033[38;5;244m%s (%d KB)\033[0m\033[K" \
-                    "$f" "$text" "$cur_kb"
-            fi
-            i=$((i + 1))
-            sleep 0.08
-        done
-        wait "$track_pid" 2>/dev/null || true
-        local cur_bytes=0
-        if [ -f "$track_file" ]; then
-            cur_bytes=$(wc -c < "$track_file" 2>/dev/null || echo 0)
-        fi
-        local final_kb=$((cur_bytes / 1024))
-        local f=${frames[i % 10]}
-        if [ "$total_kb" -gt 0 ]; then
-            printf "\r\033[38;5;75m%s\033[0m \033[1;36m100%%\033[0m \033[38;5;244m%s (%d/%d KB)\033[0m\033[K" \
-                "$f" "$text" "$final_kb" "$final_kb"
-        else
-            printf "\r\033[38;5;75m%s\033[0m \033[1;36m100%%\033[0m \033[38;5;244m%s (%d KB)\033[0m\033[K" \
-                "$f" "$text" "$final_kb"
-        fi
-        sleep 0.04
-    else
-        for ((pct=0; pct<=100; pct+=4)); do
-            local f=${frames[(pct / 4) % 10]}
-            if [ "$total_kb" -gt 0 ]; then
-                local cur_kb=$((total_kb * pct / 100))
-                printf "\r\033[38;5;75m%s\033[0m \033[1;36m%3d%%\033[0m \033[38;5;244m%s (%d/%d KB)\033[0m\033[K" \
-                    "$f" "$pct" "$text" "$cur_kb" "$total_kb"
-            else
-                printf "\r\033[38;5;75m%s\033[0m \033[1;36m%3d%%\033[0m \033[38;5;244m%s\033[0m\033[K" \
-                    "$f" "$pct" "$text"
-            fi
-            sleep 0.04
-        done
-    fi
-    printf "\r\033[K"
-}
-
-# in-place animated spinner for asynchronous process
-spin_pid() {
-    local pid=$1
-    local text=$2
-    local expected_sec="${3:-1}"
-    if [ ! -t 1 ]; then
-        wait "$pid" 2>/dev/null || true
-        return
-    fi
-    local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
-    local i=0
-    local pct=0
-    while kill -0 "$pid" 2>/dev/null; do
-        local f=${frames[i % 10]}
-        pct=$((i * 100 / (expected_sec * 12)))
-        [ $pct -gt 95 ] && pct=95
-        printf "\r\033[38;5;75m%s\033[0m \033[1;36m%3d%%\033[0m \033[38;5;244m%s\033[0m\033[K" "$f" "$pct" "$text"
-        i=$((i + 1))
-        sleep 0.08
-    done
-    wait "$pid" 2>/dev/null || true
-    local f=${frames[i % 10]}
-    printf "\r\033[38;5;75m%s\033[0m \033[1;36m100%%\033[0m \033[38;5;244m%s\033[0m\033[K" "$f" "$text"
-    sleep 0.04
-    printf "\r\033[K"
-}
-
-# prompt user for y/n with fallback to /dev/tty
-prompt_yn() {
-    local prompt_msg="$1"
-    local default_ans="${2:-n}"
-
-    if [ "${dry_run:-0}" -eq 1 ]; then
-        echo -e "  ${c_dim}[Giả lập] Mặc định chọn: [${default_ans}]${c_reset}"
-        [ "$default_ans" = "y" ] && return 0 || return 1
-    fi
-
-    local can_prompt=0
-    local prompt_from_tty=0
-    if [ -t 0 ]; then
-        can_prompt=1
-    elif [ -e /dev/tty ] && [ -r /dev/tty ]; then
-        can_prompt=1
-        prompt_from_tty=1
-    fi
-
-    if [ "$can_prompt" -eq 0 ]; then
-        [ "$default_ans" = "y" ] && return 0 || return 1
-    fi
-
-    local ans="$default_ans"
-    if [ "$prompt_from_tty" -eq 1 ]; then
-        read -r -p "$prompt_msg" ans < /dev/tty || ans="$default_ans"
-    else
-        read -r -p "$prompt_msg" ans || ans="$default_ans"
-    fi
-
-    case "$ans" in
-        [yY][eE][sS]|[yY])
-            return 0
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
-# run command with sudo via tty if needed
-run_sudo() {
-    if [ "$EUID" -eq 0 ]; then
-        "$@"
-        return $?
-    fi
-
-    if ! command -v sudo >/dev/null 2>&1; then
-        return 1
-    fi
-
-    if ! sudo -n true 2>/dev/null; then
-        if [ -e /dev/tty ] && [ -r /dev/tty ]; then
-            sudo -v < /dev/tty || return 1
-        else
-            sudo -v || return 1
-        fi
-    fi
-
-    sudo "$@"
-}
-
-# error exit
-err() {
-    log_step "$lbl_err" "$1"
-    exit 1
-}
 
 # detect architecture
 get_arch() {
@@ -480,145 +285,6 @@ SUBSYSTEM==\"input\", ENV{ID_INPUT_TOUCHPAD}==\"1\", TAG+=\"uaccess\""
         log_step "$lbl_uinput" "Đã cấu hình tự động /dev/uinput và thiết bị input thành công"
     else
         log_step "$lbl_warn" "Chưa thể cấp quyền sudo cho uinput, Clak sẽ hoạt động ở chế độ Wayland mặc định"
-    fi
-}
-
-# detect and configure wps office compatibility
-configure_wps_compatibility() {
-    local is_sim="${1:-0}"
-    local has_wps=0
-    if command -v wps >/dev/null 2>&1 || [ -d /usr/lib/office6 ] || compgen -G "/usr/share/applications/wps-office-*.desktop" >/dev/null; then
-        has_wps=1
-    fi
-
-    if [ "$has_wps" -eq 1 ]; then
-        log_step "$lbl_wps" "Phát hiện hệ thống có cài đặt WPS Office (ứng dụng Qt5 XWayland)"
-        echo -e "  ${c_yellow}• WPS Office sử dụng Qt5 nội bộ, cần biến QT_IM_MODULE=fcitx để nạp bộ gõ${c_reset}"
-        echo -e "  ${c_yellow}• Clak tự động whitelist WPS: kích hoạt uinput trực tiếp và lọc Surrounding Text rác ('10')${c_reset}"
-        echo -e "  ${c_yellow}• Hoàn toàn không ghi đè file gốc của WPS, không ảnh hưởng gì tới app chính${c_reset}"
-        echo -e "  ${c_yellow}• Bạn vẫn có thể sử dụng và cập nhật WPS Office bình thường${c_reset}"
-
-        if [ "$is_sim" -eq 1 ]; then
-            echo -e "  ${c_yellow}  [Giả lập] Tối ưu shortcut WPS tại ~/.local/share/applications/ (an toàn khi update hệ thống)${c_reset}"
-            log_step "$lbl_wps" "Đã tối ưu tương thích WPS Office (${c_green}sử dụng được ngay với mọi launcher${c_reset})"
-        else
-            mkdir -p "${HOME}/.local/share/applications"
-            local patched_count=0
-            for df in /usr/share/applications/wps-office-*.desktop; do
-                if [ -f "$df" ]; then
-                    local bname
-                    bname=$(basename "$df")
-                    sed 's|^Exec=/usr/bin/|Exec=env QT_IM_MODULE=fcitx /usr/bin/|' "$df" > "${HOME}/.local/share/applications/${bname}"
-                    patched_count=$((patched_count + 1))
-                fi
-            done
-            if [ "$patched_count" -gt 0 ]; then
-                command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${HOME}/.local/share/applications" 2>/dev/null || true
-                log_step "$lbl_wps" "Đã tạo shortcut tương thích tại ${c_accent}~/.local/share/applications/${c_reset} (${c_green}${patched_count} ứng dụng${c_reset})"
-            fi
-            # configure systemd environment.d to export QT_IM_MODULE=fcitx
-            mkdir -p "${HOME}/.config/environment.d"
-            echo "QT_IM_MODULE=fcitx" > "${HOME}/.config/environment.d/99-clak-wps.conf"
-            log_step "$lbl_wps" "Đã khai báo biến ${c_accent}QT_IM_MODULE=fcitx${c_reset} trong environment.d (${c_green}hoàn toàn không ghi đè file gốc của WPS${c_reset})"
-
-            # create user-level terminal wrappers in ~/.local/bin for terminal usage
-            mkdir -p "${HOME}/.local/bin"
-            local bin_count=0
-            for b in wps wpp et wpspdf; do
-                if command -v "/usr/bin/$b" >/dev/null 2>&1; then
-                    cat << 'EOF' > "${HOME}/.local/bin/$b"
-#!/bin/sh
-exec env QT_IM_MODULE=fcitx "/usr/bin/$(basename "$0")" "$@"
-EOF
-                    chmod +x "${HOME}/.local/bin/$b"
-                    bin_count=$((bin_count + 1))
-                fi
-            done
-            if [ "$bin_count" -gt 0 ]; then
-                log_step "$lbl_wps" "Đã tạo wrapper tương thích tại ${c_accent}~/.local/bin/${c_reset} (${c_green}${bin_count} lệnh${c_reset})"
-            fi
-        fi
-    fi
-}
-
-# detect and configure steam compatibility for xwayland/pressure-vessel
-configure_steam_compatibility() {
-    local is_sim="${1:-0}"
-    local has_steam=0
-    local is_flatpak=0
-
-    if command -v steam >/dev/null 2>&1 || [ -f /usr/share/applications/steam.desktop ]; then
-        has_steam=1
-    fi
-    if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q "com.valvesoftware.Steam"; then
-        has_steam=1
-        is_flatpak=1
-    fi
-
-    if [ "$has_steam" -eq 1 ]; then
-        log_step "$lbl_steam" "Phát hiện hệ thống có cài đặt Steam (ứng dụng XWayland trong container)"
-        echo -e "  ${c_yellow}• Steamwebhelper chạy bên trong container Pressure-Vessel, cần giao thức XIM để gõ Tiếng Việt${c_reset}"
-        echo -e "  ${c_yellow}• Clak tối ưu cục bộ: gán biến XIM riêng cho Steam, hoàn toàn không ảnh hưởng app khác${c_reset}"
-        echo -e "  ${c_yellow}• Hoàn toàn không ghi đè file gốc của hệ thống, Steam tự động cập nhật bình thường${c_reset}"
-
-        if [ "$is_sim" -eq 1 ]; then
-            echo -e "  ${c_yellow}  [Giả lập] Tối ưu shortcut Steam tại ~/.local/share/applications/steam.desktop${c_reset}"
-            echo -e "  ${c_yellow}  [Giả lập] Tạo wrapper Steam tại ~/.local/bin/steam${c_reset}"
-            if [ "$is_flatpak" -eq 1 ]; then
-                echo -e "  ${c_yellow}  [Giả lập] Thiết lập flatpak override cho com.valvesoftware.Steam${c_reset}"
-            fi
-            log_step "$lbl_steam" "Đã tối ưu tương thích Steam (${c_green}sử dụng được ngay với mọi launcher${c_reset})"
-        else
-            mkdir -p "${HOME}/.local/share/applications"
-            local patched_desktop=0
-            if [ -f /usr/share/applications/steam.desktop ]; then
-                sed -E 's#^Exec=(/usr/bin/steam|/usr/games/steam|steam)#Exec=env PRESSURE_VESSEL_ENV_PASSTHROUGH="GTK_IM_MODULE,XMODIFIERS" GTK_IM_MODULE=xim XMODIFIERS=@im=fcitx SDL_VIDEODRIVER=x11 \1#g' \
-                    /usr/share/applications/steam.desktop > "${HOME}/.local/share/applications/steam.desktop"
-                patched_desktop=1
-            fi
-
-            if [ "$patched_desktop" -eq 1 ]; then
-                command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${HOME}/.local/share/applications" 2>/dev/null || true
-                log_step "$lbl_steam" "Đã tạo shortcut tương thích tại ${c_accent}~/.local/share/applications/steam.desktop${c_reset}"
-            fi
-
-            mkdir -p "${HOME}/.local/bin"
-            cat << 'EOF' > "${HOME}/.local/bin/steam"
-#!/bin/sh
-real_steam=""
-for p in /usr/bin/steam /usr/games/steam /usr/local/bin/steam; do
-    if [ -x "$p" ]; then
-        real_steam="$p"
-        break
-    fi
-done
-if [ -z "$real_steam" ]; then
-    real_steam="/usr/bin/steam"
-fi
-exec env PRESSURE_VESSEL_ENV_PASSTHROUGH="GTK_IM_MODULE,XMODIFIERS" GTK_IM_MODULE=xim XMODIFIERS=@im=fcitx SDL_VIDEODRIVER=x11 "$real_steam" "$@"
-EOF
-            chmod +x "${HOME}/.local/bin/steam"
-            log_step "$lbl_steam" "Đã tạo wrapper tương thích tại ${c_accent}~/.local/bin/steam${c_reset}"
-
-            if [ "$is_flatpak" -eq 1 ]; then
-                flatpak override --user --env=PRESSURE_VESSEL_ENV_PASSTHROUGH="GTK_IM_MODULE,XMODIFIERS" --env=GTK_IM_MODULE=xim --env=XMODIFIERS=@im=fcitx --env=SDL_VIDEODRIVER=x11 com.valvesoftware.Steam 2>/dev/null || true
-                log_step "$lbl_steam" "Đã tối ưu biến môi trường cho Steam Flatpak"
-            fi
-
-            # hook steamrt64 steamwebhelper.sh for native containerized CEF in Steam 64-bit
-            local helper_sh="${HOME}/.local/share/Steam/steamrt64/steamwebhelper.sh"
-            if [ -f "$helper_sh" ] && ! grep -q "GTK_IM_MODULE=xim" "$helper_sh" 2>/dev/null; then
-                sed -i 's|^exec \./steamwebhelper|export GTK_IM_MODULE=xim\nexport XMODIFIERS=@im=fcitx\nexec ./steamwebhelper|' "$helper_sh" 2>/dev/null || true
-                log_step "$lbl_steam" "Đã tối ưu tương thích CEF tại ${c_accent}${helper_sh}${c_reset}"
-            fi
-
-            # hook steam.sh so system launchers (/usr/share/applications/steam.desktop) also inherit IME
-            local root_steam_sh="${HOME}/.local/share/Steam/steam.sh"
-            if [ -f "$root_steam_sh" ] && ! grep -q "PRESSURE_VESSEL_ENV_PASSTHROUGH" "$root_steam_sh" 2>/dev/null; then
-                sed -i '/set -u/a export PRESSURE_VESSEL_ENV_PASSTHROUGH="GTK_IM_MODULE,XMODIFIERS,${PRESSURE_VESSEL_ENV_PASSTHROUGH:-}"\nexport GTK_IM_MODULE=xim\nexport XMODIFIERS=@im=fcitx\nexport SDL_VIDEODRIVER=x11' "$root_steam_sh" 2>/dev/null || true
-                log_step "$lbl_steam" "Đã tối ưu biến môi trường khởi động tại ${c_accent}${root_steam_sh}${c_reset}"
-            fi
-        fi
     fi
 }
 
@@ -1263,9 +929,17 @@ run_simulation() {
     arch=$(uname -m)
     log_step "$lbl_check" "Hệ thống hợp lệ: ${c_purple}linux-${arch}${c_reset}"
 
-    # 2. check fcitx5 and ibus
-    ensure_fcitx5 1
-    disable_ibus_conflict 1
+    # 2. detect ime framework (auto-detect active/installed, fallback to fcitx5)
+    local ime_framework
+    ime_framework=$(detect_ime_framework "$ime_preference")
+    log_step "$lbl_check" "Bộ gõ nền được chọn: ${c_cyan}${ime_framework}${c_reset}"
+
+    if [ "$ime_framework" = "fcitx5" ]; then
+        ensure_fcitx5 1
+        disable_ibus_conflict 1
+    else
+        log_step "$lbl_ibus" "Phát hiện đang dùng IBus, giữ nguyên daemon IBus hiện tại"
+    fi
 
     # 3. simulated version tag
     local sim_tag="${release_tag:-v0.1.0}"
@@ -1278,43 +952,45 @@ run_simulation() {
 
     # 5. simulated install destination
     local dest_dir="${HOME}/.local/lib/fcitx5"
+    local prefix_dir="${HOME}/.local"
     if [ "$target_mode" = "system" ]; then
         dest_dir="/usr/lib/fcitx5"
+        prefix_dir="/usr"
         print_system_sudo_notice
         echo -e "  ${c_dim}[Giả lập] Sẽ hỏi mật khẩu sudo tại đây để sao chép file${c_reset}"
     fi
     log_step "$lbl_install" "Đã cài ${c_accent}${dest_dir}/libclak.so${c_reset}"
-    log_step "$lbl_install" "Đã cài ${c_accent}${dest_dir%/lib*}/share/fcitx5/addon/clak.conf${c_reset}"
-    log_step "$lbl_install" "Đã cài ${c_accent}${dest_dir%/lib*}/share/fcitx5/inputmethod/clak.conf${c_reset}"
+    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/fcitx5/addon/clak.conf${c_reset}"
+    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/fcitx5/inputmethod/clak.conf${c_reset}"
+    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/bin/ibus-engine-clak${c_reset}"
+    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/ibus/component/clak.xml${c_reset}"
 
     # 6. check uinput and input permissions
     configure_uinput_permissions 1
 
-    # 7. check wps compatibility
-    configure_wps_compatibility 1
-    configure_steam_compatibility 1
-
-    # 8. check and configure de environment
-    configure_desktop_environment 1
-
-    # 9. check and configure jetbrains compatibility
-    configure_jetbrains_compatibility 1
-
-    # 10. check and configure autostart
-    configure_autostart 1
-
-    # 11. reload fcitx5 daemon with final spinner
-    spin_step "Đang nạp lại daemon Fcitx5..." 0.6
-
-    # final line directly after spin completes
-    printf "\r\033[K\n"
-    echo -e "${c_green}✔ Cài đặt Clak thành công vào hệ thống Fcitx5!${c_reset}"
-    echo -e "  ${c_cyan}::${c_reset} Vào cấu hình Fcitx5 (${c_cyan}fcitx5-configtool${c_reset}) để thêm Clak vào danh sách bộ gõ"
-    echo -e "  ${c_yellow}:: Lưu ý:${c_reset} ${c_bold}Hãy tắt hết các bàn phím khác và chỉ thêm mỗi Clak. Nó đã hỗ trợ sẵn gõ cả tiếng Anh và tiếng Việt${c_reset}"
-    if echo "${XDG_CURRENT_DESKTOP:-}" | grep -qi "kde\|plasma"; then
-        echo -e "  ${c_cyan}:: Riêng người dùng KDE Plasma Wayland:${c_reset}"
-        echo -e "     ${c_yellow}• Vui lòng Đăng xuất (Logout) và Đăng nhập lại để KWin nạp giao thức bộ gõ Wayland${c_reset}"
-        echo -e "     ${c_yellow}• Sau khi đăng nhập lại, bộ gõ sẽ tự động kích hoạt trên toàn bộ ứng dụng${c_reset}"
+    # 7. configure ime-specific integrations
+    if [ "$ime_framework" = "fcitx5" ]; then
+        configure_wps_compatibility 1
+        configure_steam_compatibility 1
+        configure_desktop_environment 1
+        configure_jetbrains_compatibility 1
+        configure_autostart 1
+        spin_step "Đang nạp lại daemon Fcitx5..." 0.6
+        printf "\r\033[K\n"
+        echo -e "${c_green}✔ Cài đặt Clak thành công vào hệ thống Fcitx5!${c_reset}"
+        echo -e "  ${c_cyan}::${c_reset} Vào cấu hình Fcitx5 (${c_cyan}fcitx5-configtool${c_reset}) để thêm Clak vào danh sách bộ gõ"
+        echo -e "  ${c_yellow}:: Lưu ý:${c_reset} ${c_bold}Hãy tắt hết các bàn phím khác và chỉ thêm mỗi Clak. Nó đã hỗ trợ sẵn gõ cả tiếng Anh và tiếng Việt${c_reset}"
+        if echo "${XDG_CURRENT_DESKTOP:-}" | grep -qi "kde\|plasma"; then
+            echo -e "  ${c_cyan}:: Riêng người dùng KDE Plasma Wayland:${c_reset}"
+            echo -e "     ${c_yellow}• Vui lòng Đăng xuất (Logout) và Đăng nhập lại để KWin nạp giao thức bộ gõ Wayland${c_reset}"
+            echo -e "     ${c_yellow}• Sau khi đăng nhập lại, bộ gõ sẽ tự động kích hoạt trên toàn bộ ứng dụng${c_reset}"
+        fi
+    else
+        spin_step "Đang nạp lại daemon IBus..." 0.6
+        printf "\r\033[K\n"
+        echo -e "${c_green}✔ Cài đặt Clak thành công vào hệ thống IBus!${c_reset}"
+        echo -e "  ${c_cyan}::${c_reset} Chạy ${c_cyan}clak doctor --fix${c_reset} hoặc mở Cài đặt bàn phím (GNOME Settings / ibus-setup) để thêm Clak"
+        echo -e "  ${c_yellow}:: Lưu ý:${c_reset} ${c_bold}Clak đã hỗ trợ sẵn gõ cả tiếng Anh và tiếng Việt${c_reset}"
     fi
     echo ""
 }
@@ -1326,9 +1002,17 @@ run_install() {
     arch=$(get_arch)
     log_step "$lbl_check" "Kiến trúc phần cứng: ${c_purple}${arch}${c_reset}"
 
-    # 2. check fcitx5 and ibus
-    ensure_fcitx5 0
-    disable_ibus_conflict 0
+    # 2. detect ime framework (auto-detect active/installed, fallback to fcitx5)
+    local ime_framework
+    ime_framework=$(detect_ime_framework "$ime_preference")
+    log_step "$lbl_check" "Bộ gõ nền được chọn: ${c_cyan}${ime_framework}${c_reset}"
+
+    if [ "$ime_framework" = "fcitx5" ]; then
+        ensure_fcitx5 0
+        disable_ibus_conflict 0
+    else
+        log_step "$lbl_ibus" "Phát hiện đang dùng IBus, giữ nguyên daemon IBus hiện tại"
+    fi
 
     # 3. check curl or wget
     local has_curl=0
@@ -1443,148 +1127,12 @@ run_install() {
         fi
     fi
 
-    # 5. extract archive
+    # 5. extract archive and install bundle (fcitx5 + ibus + cli + gui + icons)
     tar -xf "${tmp_dir}/${archive_name}" -C "$tmp_dir"
+    install_release_bundle "$tmp_dir" "$target_mode" "print_system_sudo_notice" "$lbl_install"
 
-    local lib_src=""
-    if [ -f "${tmp_dir}/usr/lib/fcitx5/libclak.so" ]; then
-        lib_src="${tmp_dir}/usr/lib/fcitx5/libclak.so"
-    elif compgen -G "${tmp_dir}/usr/lib/*/fcitx5/libclak.so" >/dev/null 2>&1; then
-        lib_src=$(compgen -G "${tmp_dir}/usr/lib/*/fcitx5/libclak.so" | head -1)
-    else
-        lib_src=$(find "${tmp_dir}" -name "libclak.so" 2>/dev/null | head -1 || true)
-    fi
-
-    local addon_src="${tmp_dir}/usr/share/fcitx5/addon/clak.conf"
-    local im_src="${tmp_dir}/usr/share/fcitx5/inputmethod/clak.conf"
-    local gui_src="${tmp_dir}/usr/bin/clak-gui"
-    local cli_src="${tmp_dir}/usr/bin/clak"
-    local desktop_src="${tmp_dir}/usr/share/applications/clak-gui.desktop"
-    local icons_src="${tmp_dir}/usr/share/icons"
-
-    if [ -z "$lib_src" ] || [ ! -f "$lib_src" ]; then
-        err "Gói cài đặt bị lỗi: không tìm thấy file libclak.so"
-    fi
-
-    # check glibc compatibility of downloaded binary
-    if command -v ldd >/dev/null 2>&1; then
-        local ldd_check
-        ldd_check=$(ldd "$lib_src" 2>&1 || true)
-        if echo "$ldd_check" | grep -q "version \`GLIBC_.*' not found"; then
-            local missing_glibc
-            missing_glibc=$(echo "$ldd_check" | grep "version \`GLIBC_" | head -1 | sed -e 's/.*version `//' -e 's/'\'' not found.*//')
-            log_step "$lbl_warn" "Cảnh báo tương thích: gói nhị phân yêu cầu GLIBC $missing_glibc (hệ thống hiện tại chưa có)"
-        fi
-    fi
-
-    # 6. copy files (only request sudo if system install)
-    local lib_dest
-    local addon_dest
-    local im_dest
-
-    if [ "$target_mode" = "system" ]; then
-        lib_dest="/usr/lib/fcitx5"
-        addon_dest="/usr/share/fcitx5/addon"
-        im_dest="/usr/share/fcitx5/inputmethod"
-        print_system_sudo_notice
-
-        run_sudo install -d -m 755 "$lib_dest" "$addon_dest" "$im_dest"
-        run_sudo install -m 755 "$lib_src" "${lib_dest}/libclak.so"
-        run_sudo install -m 644 "$addon_src" "${addon_dest}/clak.conf"
-        run_sudo install -m 644 "$im_src" "${im_dest}/clak.conf"
-
-        # create symlinks for known system addon directories
-        for d in $(get_system_addon_dirs); do
-            if [ "$d" != "$lib_dest" ]; then
-                parent_dir="$(dirname "$d")"
-                if [ -d "$parent_dir" ]; then
-                    run_sudo install -d -m 755 "$d"
-                    run_sudo ln -sf "${lib_dest}/libclak.so" "$d/libclak.so" 2>/dev/null || true
-                fi
-            fi
-        done
-
-        if [ -f "$cli_src" ]; then
-            run_sudo install -d -m 755 "/usr/bin"
-            run_sudo install -m 755 "$cli_src" "/usr/bin/clak"
-        fi
-        if [ -f "$gui_src" ]; then
-            run_sudo install -d -m 755 "/usr/bin"
-            run_sudo install -m 755 "$gui_src" "/usr/bin/clak-gui"
-        fi
-        if [ -f "$desktop_src" ]; then
-            run_sudo install -d -m 755 "/usr/share/applications"
-            run_sudo install -m 644 "$desktop_src" "/usr/share/applications/clak-gui.desktop"
-            run_sudo sed -i "s|^Exec=.*|Exec=/usr/bin/clak-gui|" "/usr/share/applications/clak-gui.desktop" 2>/dev/null || true
-            command -v update-desktop-database >/dev/null 2>&1 && run_sudo update-desktop-database "/usr/share/applications" 2>/dev/null || true
-        fi
-        if [ -d "$icons_src" ]; then
-            run_sudo cp -r "$icons_src"/* /usr/share/icons/ 2>/dev/null || true
-            if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-                run_sudo gtk-update-icon-cache -f -q -t "/usr/share/icons/hicolor" 2>/dev/null || true
-            fi
-        fi
-    else
-        lib_dest="${HOME}/.local/lib/fcitx5"
-        addon_dest="${HOME}/.local/share/fcitx5/addon"
-        im_dest="${HOME}/.local/share/fcitx5/inputmethod"
-
-        install -d -m 755 "$lib_dest" "$addon_dest" "$im_dest"
-        install -m 755 "$lib_src" "${lib_dest}/libclak.so"
-        install -m 644 "$addon_src" "${addon_dest}/clak.conf"
-        install -m 644 "$im_src" "${im_dest}/clak.conf"
-
-        # for user-level install, addon configuration must point to absolute library path
-        sed -i "s|^Library=.*|Library=${lib_dest}/libclak|" "${addon_dest}/clak.conf"
-
-        # create symlinks for known user addon directories
-        for d in $(get_user_addon_dirs); do
-            if [ "$d" != "$lib_dest" ]; then
-                install -d -m 755 "$d"
-                ln -sf "${lib_dest}/libclak.so" "$d/libclak.so" 2>/dev/null || true
-            fi
-        done
-
-        if [ -f "$cli_src" ]; then
-            install -d -m 755 "${HOME}/.local/bin"
-            install -m 755 "$cli_src" "${HOME}/.local/bin/clak"
-        fi
-        if [ -f "$gui_src" ]; then
-            install -d -m 755 "${HOME}/.local/bin"
-            install -m 755 "$gui_src" "${HOME}/.local/bin/clak-gui"
-        fi
-        if [ -f "$desktop_src" ]; then
-            install -d -m 755 "${HOME}/.local/share/applications"
-            install -m 644 "$desktop_src" "${HOME}/.local/share/applications/clak-gui.desktop"
-            # use absolute path for Exec so desktop environment finds binary without ~/.local/bin in PATH
-            sed -i "s|^Exec=.*|Exec=${HOME}/.local/bin/clak-gui|" "${HOME}/.local/share/applications/clak-gui.desktop" 2>/dev/null || true
-            command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${HOME}/.local/share/applications" 2>/dev/null || true
-        fi
-        if [ -d "$icons_src" ]; then
-            install -d -m 755 "${HOME}/.local/share/icons"
-            cp -r "$icons_src"/* "${HOME}/.local/share/icons/" 2>/dev/null || true
-            if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-                for icondir in "${HOME}/.local/share/icons"/*; do
-                    [ -d "$icondir" ] && gtk-update-icon-cache -f -q -t "$icondir" 2>/dev/null || true
-                done
-            fi
-        fi
-
-        # propagate ~/.local/bin to current path and systemd user environment
-        if [[ ":$PATH:" != *":${HOME}/.local/bin:"* ]]; then
-            export PATH="${HOME}/.local/bin:${PATH}"
-        fi
-        command -v systemctl >/dev/null 2>&1 && systemctl --user set-environment PATH="${HOME}/.local/bin:${PATH}" 2>/dev/null || true
-    fi
-
-    log_step "$lbl_install" "Đã chép ${c_accent}${lib_dest}/libclak.so${c_reset}"
-    log_step "$lbl_install" "Đã chép ${c_accent}${addon_dest}/clak.conf${c_reset}"
-    log_step "$lbl_install" "Đã chép ${c_accent}${im_dest}/clak.conf${c_reset}"
-    [ -f "$cli_src" ] && log_step "$lbl_install" "Đã cài đặt công cụ dòng lệnh clak"
-    [ -f "$gui_src" ] && log_step "$lbl_install" "Đã cài đặt giao diện điều khiển cấu hình clak-gui"
-
-    # save installed version for updater
-    install -d -m 755 "${HOME}/.local/share/clak"
+    # save installed version and scripts for offline update/uninstall
+    install -d -m 755 "${HOME}/.local/share/clak/lib"
     echo "$tag_name" > "${HOME}/.local/share/clak/version"
     if [ -f "${script_dir}/update.sh" ]; then
         install -m 755 "${script_dir}/update.sh" "${HOME}/.local/share/clak/update.sh" 2>/dev/null || true
@@ -1592,6 +1140,9 @@ run_install() {
     if [ -f "${script_dir}/uninstall.sh" ]; then
         install -m 755 "${script_dir}/uninstall.sh" "${HOME}/.local/share/clak/uninstall.sh" 2>/dev/null || true
     fi
+    for lib_f in "${script_dir}/lib/"*.sh "${tmp_lib_dir:-/nonexistent}/"*.sh; do
+        [ -f "$lib_f" ] && install -m 644 "$lib_f" "${HOME}/.local/share/clak/lib/$(basename "$lib_f")" 2>/dev/null || true
+    done
 
     # clean up temporary archive directory
     if [ -n "${tmp_dir:-}" ] && [ -d "$tmp_dir" ]; then
@@ -1602,44 +1153,52 @@ run_install() {
     # 7. check and configure uinput and input permission automatically
     configure_uinput_permissions 0
 
-    # 8. check and configure wps compatibility
-    configure_wps_compatibility 0
-    configure_steam_compatibility 0
+    if [ "$ime_framework" = "fcitx5" ]; then
+        configure_wps_compatibility 0
+        configure_steam_compatibility 0
+        configure_desktop_environment 0
+        configure_jetbrains_compatibility 0
+        configure_autostart 0
+        configure_fcitx5_behavior 0
+        apply_live_environment 0
 
-    # 9. configure de environment and jetbrains
-    configure_desktop_environment 0
-    configure_jetbrains_compatibility 0
+        if command -v fcitx5 >/dev/null 2>&1; then
+            (
+                fcitx5 -r -d >/dev/null 2>&1 || true
+                sleep 0.4
+            ) &
+            local reload_pid=$!
+            spin_pid "$reload_pid" "Đang khởi động lại daemon Fcitx5..." 1
+            wait "$reload_pid" 2>/dev/null || true
+            activate_clak_and_reconnect_compositor 0
+        fi
 
-    # 10. configure autostart with system
-    configure_autostart 0
-    configure_fcitx5_behavior 0
-    apply_live_environment 0
-
-    # 11. reload fcitx5 daemon with final spinner
-    if command -v fcitx5 >/dev/null 2>&1; then
+        printf "\r\033[K\n"
+        echo -e "${c_green}✔ Cài đặt Clak thành công vào hệ thống Fcitx5!${c_reset}"
+        echo -e "  ${c_cyan}::${c_reset} Vào cấu hình Fcitx5 (${c_cyan}fcitx5-configtool${c_reset}) để thêm Clak vào danh sách bộ gõ để sử dụng"
+        echo -e "  ${c_yellow}:: Lưu ý:${c_reset} ${c_bold}Hãy tắt hết các bàn phím khác và chỉ thêm mỗi Clak. Nó hỗ trợ gõ cả tiếng Anh và tiếng Việt${c_reset}"
+        if echo "${XDG_CURRENT_DESKTOP:-}" | grep -qi "kde\|plasma"; then
+            echo -e "  ${c_cyan}:: Riêng người dùng KDE Plasma Wayland:${c_reset}"
+            echo -e "     ${c_yellow}• Vui lòng Đăng xuất (Logout) và Đăng nhập lại để KWin nạp giao thức bộ gõ Wayland${c_reset}"
+            echo -e "     ${c_yellow}• Sau khi đăng nhập lại, bộ gõ sẽ tự động kích hoạt trên toàn bộ ứng dụng${c_reset}"
+        fi
+    else
         (
-            fcitx5 -r -d >/dev/null 2>&1 || true
+            reload_ibus
             sleep 0.4
         ) &
         local reload_pid=$!
-        spin_pid "$reload_pid" "Đang khởi động lại daemon Fcitx5..." 1
+        spin_pid "$reload_pid" "Đang khởi động lại daemon IBus..." 1
         wait "$reload_pid" 2>/dev/null || true
-        activate_clak_and_reconnect_compositor 0
-    fi
 
-    # final line directly after spin completes
-    printf "\r\033[K\n"
-    echo -e "${c_green}✔ Cài đặt Clak thành công vào hệ thống Fcitx5!${c_reset}"
-    echo -e "  ${c_cyan}::${c_reset} Vào cấu hình Fcitx5 (${c_cyan}fcitx5-configtool${c_reset}) để thêm Clak vào danh sách bộ gõ để sử dụng"
-    echo -e "  ${c_yellow}:: Lưu ý:${c_reset} ${c_bold}Hãy tắt hết các bàn phím khác và chỉ thêm mỗi Clak. Nó hỗ trợ gõ cả tiếng Anh và tiếng Việt${c_reset}"
-    if echo "${XDG_CURRENT_DESKTOP:-}" | grep -qi "kde\|plasma"; then
-        echo -e "  ${c_cyan}:: Riêng người dùng KDE Plasma Wayland:${c_reset}"
-        echo -e "     ${c_yellow}• Vui lòng Đăng xuất (Logout) và Đăng nhập lại để KWin nạp giao thức bộ gõ Wayland${c_reset}"
-        echo -e "     ${c_yellow}• Sau khi đăng nhập lại, bộ gõ sẽ tự động kích hoạt trên toàn bộ ứng dụng${c_reset}"
+        printf "\r\033[K\n"
+        echo -e "${c_green}✔ Cài đặt Clak thành công vào hệ thống IBus!${c_reset}"
+        echo -e "  ${c_cyan}::${c_reset} Chạy ${c_cyan}clak doctor --fix${c_reset} để tự động thêm Clak vào IBus/GNOME, hoặc mở Cài đặt bàn phím để chọn Clak"
+        echo -e "  ${c_yellow}:: Lưu ý:${c_reset} ${c_bold}Clak đã hỗ trợ sẵn gõ cả tiếng Anh và tiếng Việt${c_reset}"
     fi
     echo ""
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send -i org.fcitx.Fcitx5.clak "Clak" "Cài đặt thành công! Hãy tắt hết các bàn phím khác và chỉ thêm mỗi Clak. Nó hỗ trợ gõ cả tiếng Anh và tiếng Việt" 2>/dev/null || true
+        notify-send -i org.fcitx.Fcitx5.clak "Clak" "Cài đặt thành công! Clak đã hỗ trợ gõ cả tiếng Anh và tiếng Việt" 2>/dev/null || true
     fi
 }
 

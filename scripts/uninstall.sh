@@ -7,44 +7,39 @@ target_mode="auto"
 assume_yes=0
 purge_config=0
 
-# load shared path helpers if available
+# load shared helpers (local repo, ~/.local/share/clak/lib, or raw github for curl|bash)
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
-if [ -n "$script_dir" ] && [ -f "${script_dir}/lib/paths.sh" ]; then
-    source "${script_dir}/lib/paths.sh"
-else
-    get_system_addon_dirs() {
-        echo "/usr/lib/fcitx5"
-        echo "/usr/lib/x86_64-linux-gnu/fcitx5"
-        echo "/usr/lib64/fcitx5"
-        echo "/usr/local/lib/fcitx5"
-    }
-    get_user_addon_dirs() {
-        echo "${HOME}/.local/lib/fcitx5"
-        echo "${HOME}/.local/lib/x86_64-linux-gnu/fcitx5"
-    }
-    check_package_owner() {
-        local target="$1"
-        [ -e "$target" ] || return 1
-        if command -v pacman >/dev/null 2>&1; then
-            local pkg
-            pkg=$(pacman -Qo "$target" 2>/dev/null | awk '{print $5}' || true)
-            [ -n "$pkg" ] && echo "pacman:${pkg}" && return 0
-        fi
-        if command -v dpkg >/dev/null 2>&1; then
-            local dpkg_out
-            dpkg_out=$(dpkg -S "$target" 2>/dev/null || true)
-            [ -n "$dpkg_out" ] && echo "dpkg:${dpkg_out%%:*}" && return 0
-        fi
-        if command -v rpm >/dev/null 2>&1; then
-            local rpm_out
-            rpm_out=$(rpm -qf "$target" 2>/dev/null || true)
-            if [ -n "$rpm_out" ] && ! echo "$rpm_out" | grep -q "is not owned"; then
-                echo "rpm:${rpm_out}" && return 0
+tmp_lib_dir=""
+cleanup_libs() {
+    if [ -n "${tmp_lib_dir:-}" ] && [ -d "$tmp_lib_dir" ]; then
+        rm -rf "$tmp_lib_dir"
+    fi
+}
+trap cleanup_libs EXIT INT TERM
+
+load_clak_libs() {
+    local base_url="https://raw.githubusercontent.com/versenilvis/ClakIME/main/scripts/lib"
+    local lib
+    for lib in paths.sh ui.sh; do
+        if [ -n "$script_dir" ] && [ -f "${script_dir}/lib/${lib}" ]; then
+            source "${script_dir}/lib/${lib}"
+        elif [ -f "${HOME}/.local/share/clak/lib/${lib}" ]; then
+            source "${HOME}/.local/share/clak/lib/${lib}"
+        else
+            [ -z "$tmp_lib_dir" ] && tmp_lib_dir=$(mktemp -d)
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL "${base_url}/${lib}" -o "${tmp_lib_dir}/${lib}"
+            elif command -v wget >/dev/null 2>&1; then
+                wget -qO "${tmp_lib_dir}/${lib}" "${base_url}/${lib}"
+            else
+                echo "Lỗi: cần curl hoặc wget để tải thư viện hỗ trợ." >&2
+                exit 1
             fi
+            source "${tmp_lib_dir}/${lib}"
         fi
-        return 1
-    }
-fi
+    done
+}
+load_clak_libs
 
 # parse command-line arguments
 for arg in "$@"; do
@@ -80,97 +75,6 @@ for arg in "$@"; do
     esac
 done
 
-# visual palette and terminal formatting
-c_reset="\033[0m"
-c_dim="\033[38;5;244m"
-c_bold="\033[1m"
-c_cyan="\033[1;36m"
-c_blue="\033[1;34m"
-c_green="\033[1;32m"
-c_yellow="\033[1;33m"
-c_purple="\033[1;35m"
-c_red="\033[1;31m"
-c_gray="\033[38;5;240m"
-c_accent="\033[38;5;75m"
-
-sep="${c_gray}│${c_reset}"
-lbl_check="${c_blue}KIỂM TRA${c_reset}"
-lbl_remove="${c_red}GỠ BỎ   ${c_reset}"
-lbl_clean="${c_yellow}DỌN DẸP ${c_reset}"
-lbl_fcitx="${c_cyan}FCITX5  ${c_reset}"
-lbl_wps="${c_yellow}WPS     ${c_reset}"
-lbl_steam="${c_blue}STEAM   ${c_reset}"
-lbl_warn="${c_yellow}LƯU Ý   ${c_reset}"
-lbl_err="${c_red}LỖI     ${c_reset}"
-
-get_ts() {
-    printf "%b[%s]%b" "$c_dim" "$(date +%T)" "$c_reset"
-}
-
-log_step() {
-    local lbl="$1"
-    local msg="$2"
-    printf "%s %b %b %b\n" "$(get_ts)" "$lbl" "$sep" "$msg"
-}
-
-err() {
-    log_step "$lbl_err" "${c_red}$1${c_reset}"
-    exit 1
-}
-
-spin_step() {
-    local text="$1"
-    if [ ! -t 1 ]; then
-        return
-    fi
-    local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
-    for ((pct=0; pct<=100; pct+=10)); do
-        local f=${frames[(pct / 10) % 10]}
-        printf "\r\033[38;5;75m%s\033[0m \033[1;36m%3d%%\033[0m \033[38;5;244m%s\033[0m\033[K" "$f" "$pct" "$text"
-        sleep 0.03
-    done
-    printf "\r\033[K"
-}
-
-spin_pid() {
-    local pid="$1"
-    local text="$2"
-    if [ ! -t 1 ]; then
-        wait "$pid" 2>/dev/null || true
-        return
-    fi
-    local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
-    local i=0
-    while kill -0 "$pid" 2>/dev/null; do
-        local f=${frames[i % 10]}
-        printf "\r\033[38;5;75m%s\033[0m \033[38;5;244m%s\033[0m\033[K" "$f" "$text"
-        i=$((i + 1))
-        sleep 0.08
-    done
-    printf "\r\033[K"
-}
-
-run_sudo() {
-    if [ "$EUID" -eq 0 ]; then
-        "$@"
-        return $?
-    fi
-
-    if ! command -v sudo >/dev/null 2>&1; then
-        err "Cần quyền quản trị viên (sudo) để thực thi lệnh này"
-    fi
-
-    if ! sudo -n true 2>/dev/null; then
-        if [ -e /dev/tty ] && [ -r /dev/tty ]; then
-            sudo -v < /dev/tty || return 1
-        else
-            sudo -v || return 1
-        fi
-    fi
-
-    sudo "$@"
-}
-
 # simulation flow
 run_simulation() {
     log_step "$lbl_check" "Bắt đầu chạy giả lập quy trình gỡ bỏ Clak (không sửa đổi hệ thống)"
@@ -193,6 +97,8 @@ run_simulation() {
     [ -f "${HOME}/.local/share/fcitx5/inputmethod/clak.conf" ] && has_user=1
     [ -f "${HOME}/.local/bin/clak" ] && has_user=1
     [ -f "${HOME}/.local/bin/clak-gui" ] && has_user=1
+    [ -f "${HOME}/.local/bin/ibus-engine-clak" ] && has_user=1
+    [ -f "${HOME}/.local/share/ibus/component/clak.xml" ] && has_user=1
     [ -f "${HOME}/.local/share/applications/clak-gui.desktop" ] && has_user=1
     [ -d "${HOME}/.local/share/clak" ] && has_user=1
     [ -n "$(find "${HOME}/.local/share/icons" -name '*clak*' -print -quit 2>/dev/null)" ] && has_user=1
@@ -202,6 +108,8 @@ run_simulation() {
     done
     [ -f "/usr/bin/clak" ] && has_system=1
     [ -f "/usr/bin/clak-gui" ] && has_system=1
+    [ -f "/usr/bin/ibus-engine-clak" ] && has_system=1
+    [ -f "/usr/share/ibus/component/clak.xml" ] && has_system=1
     [ -f "/usr/share/applications/clak-gui.desktop" ] && has_system=1
     [ -f "/usr/share/fcitx5/addon/clak.conf" ] && has_system=1
     [ -f "/usr/share/fcitx5/inputmethod/clak.conf" ] && has_system=1
@@ -227,15 +135,15 @@ run_simulation() {
     echo ""
     echo -e "  ${c_bold}Các mục sẽ được gỡ bỏ:${c_reset}"
     if [ "$has_user" -eq 1 ]; then
-        echo -e "  • Thư viện và ứng dụng cá nhân:     ${c_accent}~/.local/lib/fcitx5/libclak.so, ~/.local/bin/clak, ~/.local/bin/clak-gui${c_reset}"
-        echo -e "  • Khai báo addon & bộ gõ cá nhân:   ${c_accent}~/.local/share/fcitx5/{addon,inputmethod}/clak.conf${c_reset}"
+        echo -e "  • Thư viện và ứng dụng cá nhân:     ${c_accent}~/.local/lib/fcitx5/libclak.so, ~/.local/bin/{clak,clak-gui,ibus-engine-clak}${c_reset}"
+        echo -e "  • Khai báo addon & bộ gõ cá nhân:   ${c_accent}~/.local/share/fcitx5/{addon,inputmethod}/clak.conf, ~/.local/share/ibus/component/clak.xml${c_reset}"
         echo -e "  • Menu ứng dụng cá nhân:            ${c_accent}~/.local/share/applications/clak-gui.desktop${c_reset}"
         echo -e "  • Dữ liệu phiên bản & icon cá nhân: ${c_accent}~/.local/share/clak/, ~/.local/share/icons/**/clak*${c_reset}"
     fi
 
     if [ "$has_system" -eq 1 ]; then
-        echo -e "  • File hệ thống (/usr):             ${c_accent}/usr/lib/fcitx5/libclak.so, /usr/bin/clak, /usr/bin/clak-gui${c_reset}"
-        echo -e "  • Khai báo addon & bộ gõ hệ thống:  ${c_accent}/usr/share/fcitx5/{addon,inputmethod}/clak.conf${c_reset}"
+        echo -e "  • File hệ thống (/usr):             ${c_accent}/usr/lib/fcitx5/libclak.so, /usr/bin/{clak,clak-gui,ibus-engine-clak}${c_reset}"
+        echo -e "  • Khai báo addon & bộ gõ hệ thống:  ${c_accent}/usr/share/fcitx5/{addon,inputmethod}/clak.conf, /usr/share/ibus/component/clak.xml${c_reset}"
         echo -e "  • Menu ứng dụng hệ thống:           ${c_accent}/usr/share/applications/clak-gui.desktop${c_reset}"
         echo -e "  • Biểu tượng hệ thống:              ${c_accent}/usr/share/icons/hicolor/**/clak*${c_reset}"
     fi
@@ -269,7 +177,7 @@ run_simulation() {
 
     # check if system files are owned by package manager
     if [ "$has_system" -eq 1 ]; then
-        local check_targets=("/usr/bin/clak" "/usr/bin/clak-gui" "/usr/share/fcitx5/addon/clak.conf" "/usr/share/fcitx5/inputmethod/clak.conf")
+        local check_targets=("/usr/bin/clak" "/usr/bin/clak-gui" "/usr/bin/ibus-engine-clak" "/usr/share/ibus/component/clak.xml" "/usr/share/fcitx5/addon/clak.conf" "/usr/share/fcitx5/inputmethod/clak.conf")
         for d in $(get_system_addon_dirs); do
             check_targets+=("$d/libclak.so")
         done
@@ -323,6 +231,8 @@ run_uninstall() {
     [ -f "${HOME}/.local/share/fcitx5/inputmethod/clak.conf" ] && has_user_files=1
     [ -f "${HOME}/.local/bin/clak" ] && has_user_files=1
     [ -f "${HOME}/.local/bin/clak-gui" ] && has_user_files=1
+    [ -f "${HOME}/.local/bin/ibus-engine-clak" ] && has_user_files=1
+    [ -f "${HOME}/.local/share/ibus/component/clak.xml" ] && has_user_files=1
     [ -f "${HOME}/.local/share/applications/clak-gui.desktop" ] && has_user_files=1
     [ -d "${HOME}/.local/share/clak" ] && has_user_files=1
     [ -n "$(find "${HOME}/.local/share/icons" -name '*clak*' -print -quit 2>/dev/null)" ] && has_user_files=1
@@ -332,6 +242,8 @@ run_uninstall() {
     done
     [ -f "/usr/bin/clak" ] && has_sys_files=1
     [ -f "/usr/bin/clak-gui" ] && has_sys_files=1
+    [ -f "/usr/bin/ibus-engine-clak" ] && has_sys_files=1
+    [ -f "/usr/share/ibus/component/clak.xml" ] && has_sys_files=1
     [ -f "/usr/share/applications/clak-gui.desktop" ] && has_sys_files=1
     [ -f "/usr/share/fcitx5/addon/clak.conf" ] && has_sys_files=1
     [ -f "/usr/share/fcitx5/inputmethod/clak.conf" ] && has_sys_files=1
@@ -358,7 +270,7 @@ run_uninstall() {
     local pkg_manager_pm=""
     local pkg_manager_file=""
     if [ "$has_sys_files" -eq 1 ] && ([ "$target_mode" = "system" ] || [ "$target_mode" = "auto" ]); then
-        local check_targets=("/usr/bin/clak" "/usr/bin/clak-gui" "/usr/share/fcitx5/addon/clak.conf" "/usr/share/fcitx5/inputmethod/clak.conf")
+        local check_targets=("/usr/bin/clak" "/usr/bin/clak-gui" "/usr/bin/ibus-engine-clak" "/usr/share/ibus/component/clak.xml" "/usr/share/fcitx5/addon/clak.conf" "/usr/share/fcitx5/inputmethod/clak.conf")
         for d in $(get_system_addon_dirs); do
             check_targets+=("$d/libclak.so")
         done
@@ -397,6 +309,8 @@ run_uninstall() {
         spin_step "Đang xóa thư viện và cấu hình cá nhân (~/.local)..."
         rm -f "${HOME}/.local/bin/clak"
         rm -f "${HOME}/.local/bin/clak-gui"
+        rm -f "${HOME}/.local/bin/ibus-engine-clak"
+        rm -f "${HOME}/.local/share/ibus/component/clak.xml"
         rm -f "${HOME}/.local/share/applications/clak-gui.desktop"
         for d in $(get_user_addon_dirs); do
             rm -f "$d/libclak.so"
@@ -418,6 +332,8 @@ run_uninstall() {
             spin_step "Đang xóa file Clak toàn hệ thống (/usr)..."
             run_sudo rm -f "/usr/bin/clak"
             run_sudo rm -f "/usr/bin/clak-gui"
+            run_sudo rm -f "/usr/bin/ibus-engine-clak"
+            run_sudo rm -f "/usr/share/ibus/component/clak.xml"
             run_sudo rm -f "/usr/share/applications/clak-gui.desktop"
             for d in $(get_system_addon_dirs); do
                 run_sudo rm -f "$d/libclak.so"
@@ -586,19 +502,21 @@ except Exception:
         log_step "$lbl_clean" "Đã xóa thư mục cấu hình cá nhân (~/.config/clak)"
     fi
 
-    # 8. restart fcitx5 cleanly to flush in-memory im list
-    spin_step "Đang làm mới và khởi động lại Fcitx5..."
+    # 8. restart active ime daemon cleanly to flush in-memory im list
+    spin_step "Đang làm mới và khởi động lại bộ gõ..."
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
         local user_uid
         user_uid="$(id -u "$target_user" 2>/dev/null || true)"
         if [ -n "$user_uid" ]; then
             local user_bus="unix:path=/run/user/${user_uid}/bus"
-            sudo -u "$target_user" env DBUS_SESSION_BUS_ADDRESS="$user_bus" fcitx5 -r -d >/dev/null 2>&1 || true
+            pgrep -u "$target_user" -x fcitx5 >/dev/null 2>&1 && sudo -u "$target_user" env DBUS_SESSION_BUS_ADDRESS="$user_bus" fcitx5 -r -d >/dev/null 2>&1 || true
+            pgrep -u "$target_user" -x ibus-daemon >/dev/null 2>&1 && sudo -u "$target_user" env DBUS_SESSION_BUS_ADDRESS="$user_bus" ibus restart >/dev/null 2>&1 || true
         fi
     else
-        fcitx5 -r -d >/dev/null 2>&1 || true
+        pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1 && fcitx5 -r -d >/dev/null 2>&1 || true
+        pgrep -u "$(id -u)" -x ibus-daemon >/dev/null 2>&1 && ibus restart >/dev/null 2>&1 || true
     fi
-    log_step "$lbl_fcitx" "Đã khởi động lại Fcitx5 và làm mới danh sách bộ gõ thành công"
+    log_step "$lbl_clean" "Đã làm mới danh sách bộ gõ thành công"
 
     printf "\r\033[K\n"
     if [ -n "$pkg_manager_owner" ]; then
