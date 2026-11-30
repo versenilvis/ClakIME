@@ -1,6 +1,7 @@
 #ifndef CLAK_IBUS_ENGINE_H
 #define CLAK_IBUS_ENGINE_H
 
+#include "ibus_bridge.h"
 #include "ibus_runtime.h"
 #include "apps/app_profile.h"
 #include "ime/adaptive_pacing.h"
