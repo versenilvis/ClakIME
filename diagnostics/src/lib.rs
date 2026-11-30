@@ -162,7 +162,7 @@ pub fn run_diagnostics() -> DiagnosticReport {
 }
 
 pub fn run_diagnostics_for(override_frontend: Option<ActiveFrontend>) -> DiagnosticReport {
-    let system = check_system();
+    let mut system = check_system();
     let permissions = check_permissions();
     let daemon = check_daemon();
     let memory = check_memory(&daemon.fcitx5_pids);
@@ -185,6 +185,7 @@ pub fn run_diagnostics_for(override_frontend: Option<ActiveFrontend>) -> Diagnos
             last_frontend.as_deref(),
         )
     });
+    system.env_key = checks::system::detect_env_key_for(active_frontend);
     let conflicts = check_conflicts(active_frontend);
 
     let mut issues = Vec::new();

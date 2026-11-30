@@ -261,61 +261,99 @@ pub fn format_markdown(report: &DiagnosticReport) -> String {
         }
     ));
 
-    out.push_str("## 7. Thư Viện Frontend Fcitx5\n");
-    out.push_str(&format!(
-        "- GTK 3: {}\n",
-        report
-            .frontends
-            .gtk3_path
-            .as_deref()
-            .map(sanitize_path)
-            .as_deref()
-            .unwrap_or("Không tìm thấy")
-    ));
-    out.push_str(&format!(
-        "- GTK 4: {}\n",
-        report
-            .frontends
-            .gtk4_path
-            .as_deref()
-            .map(sanitize_path)
-            .as_deref()
-            .unwrap_or("Không tìm thấy")
-    ));
-    out.push_str(&format!(
-        "- Qt 5: {}\n",
-        report
-            .frontends
-            .qt5_path
-            .as_deref()
-            .map(sanitize_path)
-            .as_deref()
-            .unwrap_or("Không tìm thấy")
-    ));
-    out.push_str(&format!(
-        "- Qt 6: {}\n\n",
-        report
-            .frontends
-            .qt6_path
-            .as_deref()
-            .map(sanitize_path)
-            .as_deref()
-            .unwrap_or("Không tìm thấy")
-    ));
-
-    out.push_str("## 8. Cấu Hình Fcitx5 & Tương Thích Ứng Dụng\n");
-    out.push_str(&format!(
-        "- Fcitx5 Profile: {}\n",
-        if report.profile.clak_in_profile {
-            if report.profile.is_default_im {
-                "Đã thêm và là bộ gõ mặc định (OK)"
+    if report.active_frontend == crate::ActiveFrontend::IBus {
+        out.push_str("## 7. Thành Phần Frontend IBus\n");
+        out.push_str(&format!(
+            "- Binary `ibus-engine-clak`: {}\n",
+            if report.ibus.installed {
+                "Đã cài"
             } else {
-                "Đã thêm nhưng chưa đặt làm mặc định"
+                "Chưa tìm thấy"
             }
-        } else {
-            "Chưa thêm Clak vào danh sách bộ gõ"
-        }
-    ));
+        ));
+        out.push_str(&format!(
+            "- Component `clak.xml`: {}\n",
+            if report.ibus.component_xml_found {
+                "Đã cài"
+            } else {
+                "Chưa tìm thấy"
+            }
+        ));
+        out.push_str(&format!(
+            "- `ibus list-engine`: {}\n",
+            if report.ibus.clak_in_engine_list {
+                "Đã nhận diện `clak`"
+            } else {
+                "Chưa thấy `clak`"
+            }
+        ));
+        out.push_str(&format!(
+            "- Input Sources: {}\n\n",
+            if report.ibus.clak_in_sources {
+                "Đã thêm `clak`"
+            } else {
+                "Chưa thêm"
+            }
+        ));
+
+        out.push_str("## 8. Cấu Hình & Tương Thích Ứng Dụng\n");
+    } else {
+        out.push_str("## 7. Thư Viện Frontend Fcitx5\n");
+        out.push_str(&format!(
+            "- GTK 3: {}\n",
+            report
+                .frontends
+                .gtk3_path
+                .as_deref()
+                .map(sanitize_path)
+                .as_deref()
+                .unwrap_or("Không tìm thấy")
+        ));
+        out.push_str(&format!(
+            "- GTK 4: {}\n",
+            report
+                .frontends
+                .gtk4_path
+                .as_deref()
+                .map(sanitize_path)
+                .as_deref()
+                .unwrap_or("Không tìm thấy")
+        ));
+        out.push_str(&format!(
+            "- Qt 5: {}\n",
+            report
+                .frontends
+                .qt5_path
+                .as_deref()
+                .map(sanitize_path)
+                .as_deref()
+                .unwrap_or("Không tìm thấy")
+        ));
+        out.push_str(&format!(
+            "- Qt 6: {}\n\n",
+            report
+                .frontends
+                .qt6_path
+                .as_deref()
+                .map(sanitize_path)
+                .as_deref()
+                .unwrap_or("Không tìm thấy")
+        ));
+
+        out.push_str("## 8. Cấu Hình Fcitx5 & Tương Thích Ứng Dụng\n");
+        out.push_str(&format!(
+            "- Fcitx5 Profile: {}\n",
+            if report.profile.clak_in_profile {
+                if report.profile.is_default_im {
+                    "Đã thêm và là bộ gõ mặc định (OK)"
+                } else {
+                    "Đã thêm nhưng chưa đặt làm mặc định"
+                }
+            } else {
+                "Chưa thêm Clak vào danh sách bộ gõ"
+            }
+        ));
+    }
     if report.wps.installed {
         out.push_str(&format!(
             "- WPS Office: {}\n",

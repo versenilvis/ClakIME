@@ -29,6 +29,20 @@ fn detect_fcitx5_version() -> String {
     "unknown".to_string()
 }
 
+pub fn detect_ibus_version() -> String {
+    if let Ok(output) = Command::new("ibus").arg("version").output() {
+        if output.status.success() {
+            let s = String::from_utf8_lossy(&output.stdout);
+            if let Some(ver) = s.split_whitespace().last() {
+                if !ver.is_empty() {
+                    return ver.to_string();
+                }
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
 fn detect_compositor_version(comp: &str) -> String {
     match comp {
         "hyprland" => {
@@ -108,7 +122,7 @@ fn detect_compositor_version(comp: &str) -> String {
     }
 }
 
-fn detect_env_key() -> String {
+pub fn detect_env_key_for(frontend: crate::ActiveFrontend) -> String {
     let mut comp = "unknown".to_string();
 
     let hypr_sig = env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
@@ -134,13 +148,28 @@ fn detect_env_key() -> String {
     }
 
     let comp_ver = detect_compositor_version(&comp);
-    let fcitx5_ver = detect_fcitx5_version();
     let clak_ver = clak_engine::VERSION;
 
-    format!(
-        "{}:{}:fcitx5:{}:clak:{}",
-        comp, comp_ver, fcitx5_ver, clak_ver
-    )
+    match frontend {
+        crate::ActiveFrontend::IBus => format!(
+            "{}:{}:ibus:{}:clak:{}",
+            comp,
+            comp_ver,
+            detect_ibus_version(),
+            clak_ver
+        ),
+        crate::ActiveFrontend::Fcitx5 => format!(
+            "{}:{}:fcitx5:{}:clak:{}",
+            comp,
+            comp_ver,
+            detect_fcitx5_version(),
+            clak_ver
+        ),
+    }
+}
+
+fn detect_env_key() -> String {
+    detect_env_key_for(crate::ActiveFrontend::Fcitx5)
 }
 
 pub fn check_system() -> SystemInfo {
