@@ -2,15 +2,15 @@
 #include <fcitx/instance.h>
 #include <fcitx-utils/event.h>
 #include "mock_input_context.h"
-#include "ime/state.h"
+#include "state.h"
 #include "engine.h"
 #include "core.h"
-#include "uinput/uinput.h"
-#include "window/window_info.h"
+#include "platform/uinput.h"
+#include "platform/window_info.h"
 #include "config/config.h"
 #include "de/kde.h"
 #include "apps/terminal.h"
-#include "utils/text_utils.h"
+#include "platform/text_utils.h"
 
 namespace clak {
 namespace test {

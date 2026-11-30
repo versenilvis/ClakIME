@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "de/sway_niri.h"
-#include "window/window_info.h"
+#include "platform/window_info.h"
 
 #include <atomic>
 #include <cstdint>

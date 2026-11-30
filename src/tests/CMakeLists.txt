@@ -11,7 +11,8 @@ add_executable(clak_cpp_tests EXCLUDE_FROM_ALL
 
 target_include_directories(clak_cpp_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/frontends/fcitx5
+    ${CMAKE_SOURCE_DIR}/src/core
     ${CMAKE_SOURCE_DIR}/engine
 )
 

@@ -1,5 +1,5 @@
 #include "mock_input_context.h"
-#include "ime/state.h"
+#include "state.h"
 #include <fcitx-utils/utf8.h>
 
 namespace clak {

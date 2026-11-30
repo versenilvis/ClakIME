@@ -155,32 +155,32 @@ target_link_libraries(clak_rust_engine INTERFACE "${CLAK_ENGINE_LIB}")
 add_dependencies(clak_rust_engine clak_engine_build)
 
 set(CLAK_PLATFORM_SOURCES
-    src/de/hyprland.cpp
-    src/de/sway_niri.cpp
-    src/de/gnome.cpp
-    src/de/kde.cpp
-    src/de/keyboard_settings.cpp
-    src/apps/steam.cpp
-    src/apps/wps.cpp
-    src/apps/ide.cpp
-    src/apps/terminal.cpp
-    src/apps/browser.cpp
-    src/apps/sites.cpp
-    src/apps/modal_editor.cpp
-    src/window/window_tracker.cpp
-    src/window/x11_tracker.cpp
-    src/mouse/mouse_tracker.cpp
-    src/uinput/uinput.cpp
-    src/utils/log.cpp
-    src/utils/text_utils.cpp
-    src/apps/app_profile.cpp
-    src/ime/repeat_handler.cpp
-    src/ime/modal_handler.cpp
-    src/ime/surrounding_verifier.cpp
-    src/ime/key_buffer.cpp
-    src/ime/adaptive_pacing.cpp
-    src/ime/caret_tracker.cpp
-    src/ime/editor_context.cpp
+    src/core/de/hyprland.cpp
+    src/core/de/sway_niri.cpp
+    src/core/de/gnome.cpp
+    src/core/de/kde.cpp
+    src/core/de/keyboard_settings.cpp
+    src/core/apps/steam.cpp
+    src/core/apps/wps.cpp
+    src/core/apps/ide.cpp
+    src/core/apps/terminal.cpp
+    src/core/apps/browser.cpp
+    src/core/apps/sites.cpp
+    src/core/apps/modal_editor.cpp
+    src/core/platform/window_tracker.cpp
+    src/core/platform/x11_tracker.cpp
+    src/core/platform/mouse_tracker.cpp
+    src/core/platform/uinput.cpp
+    src/core/platform/log.cpp
+    src/core/platform/text_utils.cpp
+    src/core/apps/app_profile.cpp
+    src/core/ime/repeat_handler.cpp
+    src/core/ime/modal_handler.cpp
+    src/core/ime/surrounding_verifier.cpp
+    src/core/ime/key_buffer.cpp
+    src/core/ime/adaptive_pacing.cpp
+    src/core/ime/caret_tracker.cpp
+    src/core/ime/editor_context.cpp
 )
 
 add_library(clak_platform STATIC ${CLAK_PLATFORM_SOURCES})
@@ -188,7 +188,7 @@ set_target_properties(clak_platform PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 target_include_directories(clak_platform PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
 )
 target_link_libraries(clak_platform PUBLIC
@@ -202,9 +202,9 @@ target_link_libraries(clak_platform PUBLIC
 )
 
 set(CLAK_SOURCES
-    src/ime/hotkey_handler.cpp
-    src/ime/state.cpp
-    src/engine.cpp
+    src/frontends/fcitx5/hotkey_handler.cpp
+    src/frontends/fcitx5/state.cpp
+    src/frontends/fcitx5/engine.cpp
 )
 
 add_library(clak_core OBJECT ${CLAK_SOURCES})
@@ -232,7 +232,8 @@ if(_fcitx5_core_incs)
 endif()
 
 target_include_directories(clak_core PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/frontends/fcitx5
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${FCITX5_MODULE_INCLUDE_DIRS}
     /usr/include/Fcitx5/Module
@@ -254,7 +255,8 @@ set_target_properties(clak PROPERTIES
 target_link_options(clak PRIVATE "-Wl,-exclude-libs,ALL")
 
 target_include_directories(clak PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/frontends/fcitx5
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
 )
 
@@ -268,11 +270,12 @@ if(ENABLE_IBUS AND PKG_CONFIG_FOUND)
     pkg_check_modules(IBUS IMPORTED_TARGET ibus-1.0 glib-2.0 gio-2.0)
     if(IBUS_FOUND)
         add_executable(ibus-engine-clak
-            src/ibus/ibus_engine.cpp
-            src/ibus/main.cpp
+            src/frontends/ibus/ibus_engine.cpp
+            src/frontends/ibus/main.cpp
         )
         target_include_directories(ibus-engine-clak PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/frontends/ibus
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/core
             ${CMAKE_CURRENT_SOURCE_DIR}/engine
         )
         target_link_libraries(ibus-engine-clak PRIVATE
