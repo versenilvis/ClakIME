@@ -526,13 +526,31 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
 }
 
 gboolean ClakIbusSession::processKeyEvent(guint keyval, guint keycode, guint state) {
-    if ((state & IBUS_RELEASE_MASK) != 0) {
+    bool is_release = (state & IBUS_RELEASE_MASK) != 0;
+    syncConfig();
+
+    if (isValidKeyval(keyval)) {
+        platform::KeyEventInfo toggle_key = toKeyInfo(keyval, keycode, state);
+        std::string shortcut = "ctrl_shift";
+        if (const ClakConfig* cfg = ClakIbusRuntime::instance().config()) {
+            char* sc_c = clak_config_get_toggle_shortcut(cfg);
+            shortcut = platform::normalizeToggleShortcut(sc_c);
+            if (sc_c) clak_free_string(sc_c);
+        }
+        if (toggle_hotkey_.handleKey(toggle_key, is_release, shortcut)) {
+            ClakIbusRuntime::instance().toggleAppEnabled(editor_context_.appKey());
+            reset(true);
+            syncProperties();
+            return TRUE;
+        }
+    }
+
+    if (is_release) {
         if (repeat_handler_.heldKey().sym != 0) {
             repeat_handler_.cancel();
         }
         return FALSE;
     }
-    syncConfig();
 
     if (!isValidKeyval(keyval) || isModifierKeyval(keyval)) {
         repeat_handler_.cancel();

@@ -10,6 +10,7 @@
 #include "ime/modal_handler.h"
 #include "ime/repeat_handler.h"
 #include "ime/surrounding_verifier.h"
+#include "platform/toggle_hotkey.h"
 #include "core.h"
 
 #include <ibus.h>
@@ -81,6 +82,7 @@ private:
     ime::ModalHandler modal_handler_;
     ime::KeyBuffer key_buffer_;
     ime::RepeatHandler repeat_handler_;
+    platform::ToggleHotkeyTracker toggle_hotkey_;
     pacing::AdaptivePacingEngine pacing_engine_;
 
     std::unique_ptr<apps::AppProfile> profile_;

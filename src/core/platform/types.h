@@ -72,6 +72,16 @@ constexpr uint32_t kSymKpTab     = 0xff89;
 constexpr uint32_t kSymKpEnter   = 0xff8d;
 constexpr uint32_t kSymKpDelete  = 0xff9f;
 constexpr uint32_t kSymIsoLeftTab = 0xfe20;
+constexpr uint32_t kSymSpace     = 0x0020;
+constexpr uint32_t kSymKpSpace   = 0xff80;
+constexpr uint32_t kSymUpperZ    = 0x005a;
+constexpr uint32_t kSymLowerZ    = 0x007a;
+constexpr uint32_t kSymShiftL    = 0xffe1;
+constexpr uint32_t kSymShiftR    = 0xffe2;
+constexpr uint32_t kSymControlL  = 0xffe3;
+constexpr uint32_t kSymControlR  = 0xffe4;
+constexpr uint32_t kSymAltL      = 0xffe9;
+constexpr uint32_t kSymAltR      = 0xffea;
 
 } // namespace platform
 } // namespace clak
