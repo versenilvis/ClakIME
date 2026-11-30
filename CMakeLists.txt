@@ -204,6 +204,8 @@ target_link_libraries(clak_platform PUBLIC
 set(CLAK_SOURCES
     src/frontends/fcitx5/hotkey_handler.cpp
     src/frontends/fcitx5/state.cpp
+    src/frontends/fcitx5/state_commands.cpp
+    src/frontends/fcitx5/state_keys.cpp
     src/frontends/fcitx5/engine.cpp
 )
 
@@ -270,6 +272,8 @@ if(ENABLE_IBUS AND PKG_CONFIG_FOUND)
     pkg_check_modules(IBUS IMPORTED_TARGET ibus-1.0 glib-2.0 gio-2.0)
     if(IBUS_FOUND)
         add_executable(ibus-engine-clak
+            src/frontends/ibus/ibus_runtime.cpp
+            src/frontends/ibus/ibus_session.cpp
             src/frontends/ibus/ibus_engine.cpp
             src/frontends/ibus/main.cpp
         )
