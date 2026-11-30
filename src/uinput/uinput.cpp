@@ -92,7 +92,8 @@ bool UinputTool::init_direct_uinput() {
 
     struct uinput_setup usetup{};
     usetup.id.bustype = BUS_USB;
-    usetup.id.vendor = 0x1234;
+    // 0x0FAC is ignored by keyd so virtual backspaces are not re-grabbed
+    usetup.id.vendor = 0x0FAC;
     usetup.id.product = 0x5678;
     strncpy(usetup.name, "Clak-Uinput", UINPUT_MAX_NAME_SIZE - 1);
 
