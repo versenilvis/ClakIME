@@ -794,7 +794,7 @@ run_update() {
         install_mode="system"
         echo "Yêu cầu quyền sudo để ghi đè file hệ thống (/usr)..."
     fi
-    install_release_bundle "$tmp_dir" "$install_mode" "" "$lbl_update"
+    install_release_bundle "$tmp_dir" "$install_mode" "" "$lbl_update" "$(detect_installed_clak_scope)"
 
     install -d -m 755 "${HOME}/.local/share/clak/lib"
     echo "$latest_tag" > "$version_file"

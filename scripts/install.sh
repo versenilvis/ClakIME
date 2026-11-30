@@ -10,6 +10,7 @@ demo_uinput=0
 skip_uinput=0
 target_mode="user"
 ime_preference="auto"
+install_both=0
 tmp_dir=""
 tmp_lib_dir=""
 
@@ -76,6 +77,9 @@ for arg in "$@"; do
         --ibus)
             ime_preference="ibus"
             ;;
+        --all)
+            install_both=1
+            ;;
         --tag=*)
             release_tag="${arg#*=}"
             ;;
@@ -90,6 +94,7 @@ for arg in "$@"; do
             echo "  -s, --system               Cài vào toàn hệ thống (/usr) [sẽ hỏi sudo khi chép file]"
             echo "      --fcitx5               Ưu tiên cấu hình cho Fcitx5"
             echo "      --ibus                 Ưu tiên cấu hình cho IBus"
+            echo "      --all                  Cài đặt file cho cả Fcitx5 và IBus"
             echo "      --tag=<phiên bản>      Chỉ định phiên bản release cần cài (ví dụ: v0.1.0)"
             echo "  -h, --help                 Hiển thị trợ giúp này"
             exit 0
@@ -951,6 +956,9 @@ run_simulation() {
     log_step "$lbl_fetch" "Tải về thành công · Mã băm ${c_green}SHA256${c_reset} chính xác"
 
     # 5. simulated install destination
+    local install_scope="$ime_framework"
+    [ "$install_both" -eq 1 ] && install_scope="both"
+
     local dest_dir="${HOME}/.local/lib/fcitx5"
     local prefix_dir="${HOME}/.local"
     if [ "$target_mode" = "system" ]; then
@@ -959,11 +967,15 @@ run_simulation() {
         print_system_sudo_notice
         echo -e "  ${c_dim}[Giả lập] Sẽ hỏi mật khẩu sudo tại đây để sao chép file${c_reset}"
     fi
-    log_step "$lbl_install" "Đã cài ${c_accent}${dest_dir}/libclak.so${c_reset}"
-    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/fcitx5/addon/clak.conf${c_reset}"
-    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/fcitx5/inputmethod/clak.conf${c_reset}"
-    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/bin/ibus-engine-clak${c_reset}"
-    log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/ibus/component/clak.xml${c_reset}"
+    if [ "$install_scope" = "fcitx5" ] || [ "$install_scope" = "both" ]; then
+        log_step "$lbl_install" "Đã cài ${c_accent}${dest_dir}/libclak.so${c_reset}"
+        log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/fcitx5/addon/clak.conf${c_reset}"
+        log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/fcitx5/inputmethod/clak.conf${c_reset}"
+    fi
+    if [ "$install_scope" = "ibus" ] || [ "$install_scope" = "both" ]; then
+        log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/bin/ibus-engine-clak${c_reset}"
+        log_step "$lbl_install" "Đã cài ${c_accent}${prefix_dir}/share/ibus/component/clak.xml${c_reset}"
+    fi
 
     # 6. check uinput and input permissions
     configure_uinput_permissions 1
@@ -1127,9 +1139,11 @@ run_install() {
         fi
     fi
 
-    # 5. extract archive and install bundle (fcitx5 + ibus + cli + gui + icons)
+    # 5. extract archive and install bundle for active frontend (or both with --all)
     tar -xf "${tmp_dir}/${archive_name}" -C "$tmp_dir"
-    install_release_bundle "$tmp_dir" "$target_mode" "print_system_sudo_notice" "$lbl_install"
+    local install_scope="$ime_framework"
+    [ "$install_both" -eq 1 ] && install_scope="both"
+    install_release_bundle "$tmp_dir" "$target_mode" "print_system_sudo_notice" "$lbl_install" "$install_scope"
 
     # save installed version and scripts for offline update/uninstall
     install -d -m 755 "${HOME}/.local/share/clak/lib"

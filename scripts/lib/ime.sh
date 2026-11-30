@@ -63,12 +63,45 @@ reload_ime_daemons() {
     fi
 }
 
-# install extracted release bundle (fcitx5, ibus, cli, gui, desktop, icons) for system or user mode
+# detect which frontend(s) are already installed on the system for updates
+detect_installed_clak_scope() {
+    local has_fcitx5=0
+    local has_ibus=0
+
+    for d in $(get_user_addon_dirs) $(get_system_addon_dirs); do
+        [ -f "$d/libclak.so" ] && has_fcitx5=1 && break
+    done
+    if [ -f "${HOME}/.local/bin/ibus-engine-clak" ] || [ -f "/usr/bin/ibus-engine-clak" ] || \
+       [ -f "${HOME}/.local/share/ibus/component/clak.xml" ] || [ -f "/usr/share/ibus/component/clak.xml" ]; then
+        has_ibus=1
+    fi
+
+    if [ "$has_fcitx5" -eq 1 ] && [ "$has_ibus" -eq 1 ]; then
+        echo "both"
+    elif [ "$has_ibus" -eq 1 ]; then
+        echo "ibus"
+    elif [ "$has_fcitx5" -eq 1 ]; then
+        echo "fcitx5"
+    else
+        detect_ime_framework "auto"
+    fi
+}
+
+# install extracted release bundle (fcitx5/ibus/both + cli, gui, desktop, icons)
 install_release_bundle() {
     local src_root="$1"
     local mode="$2"
     local sudo_notice_fn="${3:-}"
     local log_lbl="${4:-$lbl_install}"
+    local frontend_scope="${5:-both}"
+
+    local install_fcitx5=0
+    local install_ibus=0
+    case "$frontend_scope" in
+        fcitx5) install_fcitx5=1 ;;
+        ibus)   install_ibus=1 ;;
+        *)      install_fcitx5=1; install_ibus=1 ;;
+    esac
 
     local lib_src=""
     if [ -f "${src_root}/usr/lib/fcitx5/libclak.so" ]; then
@@ -88,13 +121,19 @@ install_release_bundle() {
     local desktop_src="${src_root}/usr/share/applications/clak-gui.desktop"
     local icons_src="${src_root}/usr/share/icons"
 
-    if [ -z "$lib_src" ] || [ ! -f "$lib_src" ]; then
+    if [ "$install_fcitx5" -eq 1 ] && { [ -z "$lib_src" ] || [ ! -f "$lib_src" ]; }; then
         err "Gói cài đặt bị lỗi: không tìm thấy file libclak.so"
     fi
+    if [ "$install_ibus" -eq 1 ] && [ ! -f "$ibus_bin_src" ]; then
+        err "Gói cài đặt không chứa ibus-engine-clak"
+    fi
 
-    if command -v ldd >/dev/null 2>&1; then
+    local glibc_probe=""
+    [ "$install_fcitx5" -eq 1 ] && [ -f "$lib_src" ] && glibc_probe="$lib_src"
+    [ -z "$glibc_probe" ] && [ "$install_ibus" -eq 1 ] && [ -f "$ibus_bin_src" ] && glibc_probe="$ibus_bin_src"
+    if [ -n "$glibc_probe" ] && command -v ldd >/dev/null 2>&1; then
         local ldd_check
-        ldd_check=$(ldd "$lib_src" 2>&1 || true)
+        ldd_check=$(ldd "$glibc_probe" 2>&1 || true)
         if echo "$ldd_check" | grep -q "version \`GLIBC_.*' not found"; then
             local missing_glibc
             missing_glibc=$(echo "$ldd_check" | grep "version \`GLIBC_" | head -1 | sed -e 's/.*version `//' -e 's/'\'' not found.*//')
@@ -113,28 +152,34 @@ install_release_bundle() {
         ibus_comp_dest="/usr/share/ibus/component"
         [ -n "$sudo_notice_fn" ] && "$sudo_notice_fn"
 
-        run_sudo install -d -m 755 "$lib_dest" "$addon_dest" "$im_dest"
-        run_sudo install -m 755 "$lib_src" "${lib_dest}/libclak.so"
-        run_sudo install -m 644 "$addon_src" "${addon_dest}/clak.conf"
-        run_sudo install -m 644 "$im_src" "${im_dest}/clak.conf"
+        if [ "$install_fcitx5" -eq 1 ]; then
+            run_sudo install -d -m 755 "$lib_dest" "$addon_dest" "$im_dest"
+            run_sudo install -m 755 "$lib_src" "${lib_dest}/libclak.so"
+            run_sudo install -m 644 "$addon_src" "${addon_dest}/clak.conf"
+            run_sudo install -m 644 "$im_src" "${im_dest}/clak.conf"
 
-        for d in $(get_system_addon_dirs); do
-            if [ "$d" != "$lib_dest" ] && [ -d "$(dirname "$d")" ]; then
-                run_sudo install -d -m 755 "$d"
-                run_sudo ln -sf "${lib_dest}/libclak.so" "$d/libclak.so" 2>/dev/null || true
-            fi
-        done
+            for d in $(get_system_addon_dirs); do
+                if [ "$d" != "$lib_dest" ] && [ -d "$(dirname "$d")" ]; then
+                    run_sudo install -d -m 755 "$d"
+                    run_sudo ln -sf "${lib_dest}/libclak.so" "$d/libclak.so" 2>/dev/null || true
+                fi
+            done
+        fi
 
-        for b in "$cli_src" "$gui_src" "$ibus_bin_src"; do
+        for b in "$cli_src" "$gui_src"; do
             if [ -f "$b" ]; then
                 run_sudo install -d -m 755 "$bin_dest"
                 run_sudo install -m 755 "$b" "${bin_dest}/$(basename "$b")"
             fi
         done
 
-        if [ -f "$ibus_xml_src" ]; then
-            run_sudo install -d -m 755 "$ibus_comp_dest"
-            run_sudo install -m 644 "$ibus_xml_src" "${ibus_comp_dest}/clak.xml"
+        if [ "$install_ibus" -eq 1 ]; then
+            run_sudo install -d -m 755 "$bin_dest"
+            run_sudo install -m 755 "$ibus_bin_src" "${bin_dest}/ibus-engine-clak"
+            if [ -f "$ibus_xml_src" ]; then
+                run_sudo install -d -m 755 "$ibus_comp_dest"
+                run_sudo install -m 644 "$ibus_xml_src" "${ibus_comp_dest}/clak.xml"
+            fi
         fi
 
         if [ -f "$desktop_src" ]; then
@@ -159,32 +204,38 @@ install_release_bundle() {
         icon_dest="${HOME}/.local/share/icons"
         ibus_comp_dest="${HOME}/.local/share/ibus/component"
 
-        install -d -m 755 "$lib_dest" "$addon_dest" "$im_dest"
-        install -m 755 "$lib_src" "${lib_dest}/libclak.so"
-        install -m 644 "$addon_src" "${addon_dest}/clak.conf"
-        install -m 644 "$im_src" "${im_dest}/clak.conf"
+        if [ "$install_fcitx5" -eq 1 ]; then
+            install -d -m 755 "$lib_dest" "$addon_dest" "$im_dest"
+            install -m 755 "$lib_src" "${lib_dest}/libclak.so"
+            install -m 644 "$addon_src" "${addon_dest}/clak.conf"
+            install -m 644 "$im_src" "${im_dest}/clak.conf"
 
-        # user-level addon config needs an absolute library path
-        sed -i "s|^Library=.*|Library=${lib_dest}/libclak|" "${addon_dest}/clak.conf"
+            # user-level addon config needs an absolute library path
+            sed -i "s|^Library=.*|Library=${lib_dest}/libclak|" "${addon_dest}/clak.conf"
 
-        for d in $(get_user_addon_dirs); do
-            if [ "$d" != "$lib_dest" ]; then
-                install -d -m 755 "$d"
-                ln -sf "${lib_dest}/libclak.so" "$d/libclak.so" 2>/dev/null || true
-            fi
-        done
+            for d in $(get_user_addon_dirs); do
+                if [ "$d" != "$lib_dest" ]; then
+                    install -d -m 755 "$d"
+                    ln -sf "${lib_dest}/libclak.so" "$d/libclak.so" 2>/dev/null || true
+                fi
+            done
+        fi
 
-        for b in "$cli_src" "$gui_src" "$ibus_bin_src"; do
+        for b in "$cli_src" "$gui_src"; do
             if [ -f "$b" ]; then
                 install -d -m 755 "$bin_dest"
                 install -m 755 "$b" "${bin_dest}/$(basename "$b")"
             fi
         done
 
-        if [ -f "$ibus_xml_src" ]; then
-            install -d -m 755 "$ibus_comp_dest"
-            install -m 644 "$ibus_xml_src" "${ibus_comp_dest}/clak.xml"
-            sed -i "s|<exec>.*ibus-engine-clak.*</exec>|<exec>${bin_dest}/ibus-engine-clak</exec>|" "${ibus_comp_dest}/clak.xml" 2>/dev/null || true
+        if [ "$install_ibus" -eq 1 ]; then
+            install -d -m 755 "$bin_dest"
+            install -m 755 "$ibus_bin_src" "${bin_dest}/ibus-engine-clak"
+            if [ -f "$ibus_xml_src" ]; then
+                install -d -m 755 "$ibus_comp_dest"
+                install -m 644 "$ibus_xml_src" "${ibus_comp_dest}/clak.xml"
+                sed -i "s|<exec>.*ibus-engine-clak.*</exec>|<exec>${bin_dest}/ibus-engine-clak</exec>|" "${ibus_comp_dest}/clak.xml" 2>/dev/null || true
+            fi
         fi
 
         if [ -f "$desktop_src" ]; then
@@ -210,11 +261,15 @@ install_release_bundle() {
         command -v systemctl >/dev/null 2>&1 && systemctl --user set-environment PATH="${bin_dest}:${PATH}" 2>/dev/null || true
     fi
 
-    log_step "$log_lbl" "Đã chép ${c_accent}${lib_dest}/libclak.so${c_reset}"
-    log_step "$log_lbl" "Đã chép ${c_accent}${addon_dest}/clak.conf${c_reset}"
-    log_step "$log_lbl" "Đã chép ${c_accent}${im_dest}/clak.conf${c_reset}"
-    [ -f "$ibus_bin_src" ] && log_step "$log_lbl" "Đã cài engine IBus ${c_accent}${bin_dest}/ibus-engine-clak${c_reset}"
-    [ -f "$ibus_xml_src" ] && log_step "$log_lbl" "Đã chép khai báo IBus ${c_accent}${ibus_comp_dest}/clak.xml${c_reset}"
+    if [ "$install_fcitx5" -eq 1 ]; then
+        log_step "$log_lbl" "Đã chép ${c_accent}${lib_dest}/libclak.so${c_reset}"
+        log_step "$log_lbl" "Đã chép ${c_accent}${addon_dest}/clak.conf${c_reset}"
+        log_step "$log_lbl" "Đã chép ${c_accent}${im_dest}/clak.conf${c_reset}"
+    fi
+    if [ "$install_ibus" -eq 1 ]; then
+        log_step "$log_lbl" "Đã cài engine IBus ${c_accent}${bin_dest}/ibus-engine-clak${c_reset}"
+        [ -f "$ibus_xml_src" ] && log_step "$log_lbl" "Đã chép khai báo IBus ${c_accent}${ibus_comp_dest}/clak.xml${c_reset}"
+    fi
     [ -f "$cli_src" ] && log_step "$log_lbl" "Đã cài đặt công cụ dòng lệnh clak"
     [ -f "$gui_src" ] && log_step "$log_lbl" "Đã cài đặt giao diện điều khiển cấu hình clak-gui"
 }
