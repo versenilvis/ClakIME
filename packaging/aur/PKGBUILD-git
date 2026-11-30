@@ -2,12 +2,16 @@
 pkgname=clak-git
 pkgver=0.1.0.r12.g4a4d0d6
 pkgrel=1
-pkgdesc="Fast and highly stable Vietnamese input method for Fcitx5 and Wayland (git version)"
+pkgdesc="Fast and highly stable Vietnamese input method for Fcitx5 and IBus (git version)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/versenilvis/ClakIME"
 license=('0BSD')
-depends=('fcitx5' 'hicolor-icon-theme')
-makedepends=('git' 'cmake' 'extra-cmake-modules' 'rust' 'cargo')
+depends=('hicolor-icon-theme' 'libinput' 'systemd-libs')
+makedepends=('git' 'cmake' 'extra-cmake-modules' 'fcitx5' 'ibus' 'rust' 'cargo')
+optdepends=(
+    'fcitx5: Fcitx5 input method framework support'
+    'ibus: IBus input method framework support'
+)
 provides=('clak' 'fcitx5-clak')
 conflicts=('clak' 'fcitx5-clak')
 source=("git+$url.git")

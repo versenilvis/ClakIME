@@ -31,6 +31,8 @@ jobs:
             extra-cmake-modules \
             libfcitx5core-dev \
             libfcitx5utils-dev \
+            libibus-1.0-dev \
+            libglib2.0-dev \
             libinput-dev \
             libudev-dev \
             libxcb1-dev \

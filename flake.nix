@@ -45,6 +45,8 @@
 
               buildInputs = with pkgs; [
                 fcitx5
+                ibus
+                glib
                 libinput
                 systemd
                 xorg.libxcb
@@ -75,6 +77,8 @@
               pkg-config
               kdePackages.extra-cmake-modules
               fcitx5
+              ibus
+              glib
               libinput
               systemd
               xorg.libxcb

@@ -116,7 +116,7 @@ jobs:
             image: archlinux:latest
             setup: |
               pacman -Syu --noconfirm --needed \
-                base-devel cmake ninja extra-cmake-modules fcitx5 libinput rustup git nodejs gtest fontconfig ccache
+                base-devel cmake ninja extra-cmake-modules fcitx5 ibus libinput rustup git nodejs gtest fontconfig ccache
               rustup default stable
               rustup show
             cmake_args: "-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr"
@@ -129,6 +129,7 @@ jobs:
                 build-essential cmake ninja-build extra-cmake-modules pkg-config \
                 libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev \
                 fcitx5 fcitx5-modules \
+                libibus-1.0-dev libglib2.0-dev \
                 libinput-dev libudev-dev libxcb1-dev curl git libgtest-dev ccache ca-certificates
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
               echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -141,6 +142,7 @@ jobs:
             setup: |
               dnf install -y --setopt=install_weak_deps=False \
                 gcc-c++ cmake ninja-build extra-cmake-modules fcitx5 fcitx5-devel \
+                ibus-devel glib2-devel \
                 libinput-devel systemd-devel libxcb-devel pkgconfig curl git gtest-devel ccache
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
               echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -205,6 +207,8 @@ jobs:
           test -f "/tmp/clak-install${FCITX5_ADDON_DIR}/libclak.so"
           test -f /tmp/clak-install/usr/share/fcitx5/addon/clak.conf
           test -f /tmp/clak-install/usr/share/fcitx5/inputmethod/clak.conf
+          test -f /tmp/clak-install/usr/bin/ibus-engine-clak
+          test -f /tmp/clak-install/usr/share/ibus/component/clak.xml
           if [ "${{ matrix.test_gui }}" = "true" ]; then
             test -f /tmp/clak-install/usr/bin/clak-gui
           fi

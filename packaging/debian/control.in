@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: fcitx5
+Depends: fcitx5 | ibus
 Maintainer: versenilvis <versedev.store@proton.me>
-Description: High-stability Vietnamese input method for Linux with Fcitx5
+Description: High-stability Vietnamese input method for Linux with Fcitx5 and IBus
  Clak is a modern, stable Vietnamese input engine designed for Linux.
