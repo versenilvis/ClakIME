@@ -565,7 +565,11 @@ pub fn format_markdown(report: &DiagnosticReport) -> String {
     } else {
         format!("{}s", uptime_secs)
     };
-    out.push_str(&format!("- Uptime bộ đếm Fcitx5: {}\n", uptime_str));
+    out.push_str(&format!(
+        "- Uptime bộ đếm {}: {}\n",
+        report.active_frontend.as_str(),
+        uptime_str
+    ));
     out.push_str(&format!(
         "- Giao thức kết nối: {}\n",
         report.telemetry.connected_protocol
