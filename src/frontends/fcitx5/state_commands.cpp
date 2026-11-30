@@ -1,8 +1,5 @@
 #include "state.h"
 #include "engine.h"
-#include "config/config.h"
-#include "config/sites.h"
-#include "de/kde.h"
 #include "platform/uinput.h"
 #include "platform/log.h"
 #include "platform/text_utils.h"
