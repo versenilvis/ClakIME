@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.10.1](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.1) - 2026-12-05
+
+### Bug fixes
+
+- Support editing earlier words on no-surrounding sites via recent_line cursor and non-ASCII seeding ([f57d2c](https://github.com/versenilvis/ClakIME/commit/f57d2c8b40137a63df771bf56051bba2805d76b0))
+
+### Refactors
+
+- Update typing tab styling and replace delete button text with trash icon ([e40a46](https://github.com/versenilvis/ClakIME/commit/e40a463e294258bfed6c5b696765a7cda8e7c1cb))
+
 ## [v0.10.0](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.0) - 2026-12-05
 
 ### Bug fixes
