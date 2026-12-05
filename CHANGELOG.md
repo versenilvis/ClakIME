@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.10.0](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.0) - 2026-12-05
+
+### Bug fixes
+
+- Use vendor ID 0x0FAC for keyd compatibility ([ff5a01](https://github.com/versenilvis/ClakIME/commit/ff5a01d2680d4d1e64a4b85c2d1687138e7baf4d))
+- Include ibus_bridge.h in ibus_engine.h ([24b8da](https://github.com/versenilvis/ClakIME/commit/24b8da1617e92d297064824d0c6f2b22a4e59a29))
+- Include ibus_bridge.h in ibus_session.cpp ([244b84](https://github.com/versenilvis/ClakIME/commit/244b840e8ecc2ff6607e446acccce7abbf24ac3a))
+
+### Features
+
+- Add ibus-engine-clak frontend sharing clak_platform ([7e82b2](https://github.com/versenilvis/ClakIME/commit/7e82b2b24798b82399168055e4b202c099846dd6))
+- Detect and auto-configure Clak in IBus and GNOME input sources ([4a2be2](https://github.com/versenilvis/ClakIME/commit/4a2be235bf7a1f809ad79473a9a6ee7d41f74f9b))
+- Support IBus auto-detect/install/update/uninstall via shared lib ([343e21](https://github.com/versenilvis/ClakIME/commit/343e21610485627dd19065390299e1603804f420))
+- Support toggle shortcuts via shared ToggleHotkeyTracker ([dad708](https://github.com/versenilvis/ClakIME/commit/dad708013e061799a2b11cc5ae8f79dff4375a06))
+- Use InputMode property for GNOME indicator and add spelling/autocorrect tray options ([7023d8](https://github.com/versenilvis/ClakIME/commit/7023d8bc979dc66484f26f6fead82ad36dfeea63))
+- Persist last-used frontend in last_frontend ([d52c56](https://github.com/versenilvis/ClakIME/commit/d52c56df3d0e9a4dbda60b68f357296b58d799d8))
+- Make doctor checks, conflicts, and auto-fix frontend-aware ([d22d3a](https://github.com/versenilvis/ClakIME/commit/d22d3af2126defbdd95393dd522a2d735c58047c))
+- Make Doctor tab fully frontend-aware for IBus ([cf559c](https://github.com/versenilvis/ClakIME/commit/cf559cd77ad2950f8c04cdab91baf6eca9c44883))
+
+### Refactors
+
+- Decouple shared C++ platform modules from Fcitx5 ([4684e9](https://github.com/versenilvis/ClakIME/commit/4684e98a2386b6918a1860068280719d307a8ea6))
+- Organize src into core/ and frontends/{fcitx5,ibus}/ ([1fe2d9](https://github.com/versenilvis/ClakIME/commit/1fe2d91636a798b8c63f2f5ceb738ead1b8cdf70))
+- Split state.cpp and ibus_engine.cpp into focused modules ([14fedd](https://github.com/versenilvis/ClakIME/commit/14fedda2fb60def6cd1fb579b9e016c9ce708afa))
+- Remove unused header ([ca5f92](https://github.com/versenilvis/ClakIME/commit/ca5f9207dc6bd97cf8218ad3f87d9a7faccbdb20))
+- Extract shared ui, ime, and bundle helpers into scripts/lib ([9668bc](https://github.com/versenilvis/ClakIME/commit/9668bcd1531a93d70ca967d0644860364bd513ff))
+- Remove unused header ([66cdea](https://github.com/versenilvis/ClakIME/commit/66cdea17f98a83c6b9b61463b0eb69ef91b2e20c))
+- Install and update only the active frontend unless --all ([f3c55f](https://github.com/versenilvis/ClakIME/commit/f3c55f6f5eab7a016d8f357296bcdd9eb266e629))
+
 ## [v0.9.4](https://github.com/versenilvis/ClakIME/releases/tag/v0.9.4) - 2026-11-29
 
 ### Bug fixes
