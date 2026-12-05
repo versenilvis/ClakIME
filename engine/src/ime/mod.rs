@@ -53,6 +53,7 @@ pub struct ClakContext {
     pub last_autocorrect: Option<(String, String, std::time::Instant)>,
     dynamic_macros: DynamicMacroStore,
     recent_line: String,
+    recent_cursor: usize,
 }
 
 impl ClakContext {
@@ -95,6 +96,7 @@ impl ClakContext {
             last_autocorrect: None,
             dynamic_macros: DynamicMacroStore::default(),
             recent_line: String::new(),
+            recent_cursor: 0,
         }
     }
 
@@ -158,6 +160,11 @@ impl ClakContext {
         self.last_autocorrect = None;
     }
 
+    pub fn clear_recent_line(&mut self) {
+        self.recent_line.clear();
+        self.recent_cursor = 0;
+    }
+
     pub fn process_key(
         &mut self,
         key_sym: u32,
@@ -170,7 +177,7 @@ impl ClakContext {
         self.current_cursor = cursor;
         if has_ctrl_alt {
             self.reset();
-            self.recent_line.clear();
+            self.clear_recent_line();
             self.uncommit_candidate = None;
             self.just_deleted = false;
             self.stale_surr = None;
@@ -203,7 +210,14 @@ impl ClakContext {
             || (0xff50..=0xff57).contains(&key_sym)
         {
             self.reset();
-            self.recent_line.clear();
+            if surrounding_text.is_none() && key_sym == 0xff51 {
+                self.recent_cursor = self.recent_cursor.saturating_sub(1);
+            } else if surrounding_text.is_none() && key_sym == 0xff53 {
+                let max_len = self.recent_line.chars().count();
+                self.recent_cursor = (self.recent_cursor + 1).min(max_len);
+            } else {
+                self.clear_recent_line();
+            }
             self.uncommit_candidate = None;
             self.just_deleted = false;
             self.stale_surr = None;
@@ -534,7 +548,7 @@ impl ClakContext {
         }
 
         self.reset();
-        self.recent_line.clear();
+        self.clear_recent_line();
         self.just_deleted = false;
         self.stale_surr = None;
         self.forward()
@@ -697,21 +711,35 @@ impl ClakContext {
         self.uncommit_candidate = None;
         self.just_deleted = false;
 
-        let surr_meta = surrounding_text.map(|text| parse_surrounding_meta(text, cursor, anchor));
+        let recent_snapshot = if surrounding_text.is_none() && !self.recent_line.is_empty() {
+            Some(self.recent_line.clone())
+        } else {
+            None
+        };
+        let (effective_surr, eff_cursor, eff_anchor) = if let Some(text) = surrounding_text {
+            (Some(text), cursor, anchor)
+        } else if let Some(ref snap) = recent_snapshot {
+            (Some(snap.as_str()), self.recent_cursor, self.recent_cursor)
+        } else {
+            (None, cursor, anchor)
+        };
+
+        let surr_meta =
+            effective_surr.map(|text| parse_surrounding_meta(text, eff_cursor, eff_anchor));
 
         let mut has_autocomplete = false;
-        if let Some(text) = surrounding_text {
+        if let Some(text) = effective_surr {
             let (cur_byte, anch_byte, char_count) = surr_meta.unwrap();
             let is_stale = match &self.stale_surr {
-                Some((st_text, st_cur)) => st_text == text && *st_cur == cursor,
+                Some((st_text, st_cur)) => st_text == text && *st_cur == eff_cursor,
                 None => false,
             };
             self.stale_surr = None;
 
             let sel_start_byte = std::cmp::min(cur_byte, anch_byte);
             let sel_end_byte = std::cmp::max(cur_byte, anch_byte);
-            let cur_clamped = std::cmp::min(cursor, char_count);
-            let anch_clamped = std::cmp::min(anchor, char_count);
+            let cur_clamped = std::cmp::min(eff_cursor, char_count);
+            let anch_clamped = std::cmp::min(eff_anchor, char_count);
             let sel_start = std::cmp::min(cur_clamped, anch_clamped);
             let sel_end = std::cmp::max(cur_clamped, anch_clamped);
 
@@ -734,7 +762,7 @@ impl ClakContext {
             }
 
             let is_same_surr = match &self.last_surr {
-                Some((prev_text, prev_cur)) => prev_text == text && *prev_cur == cursor,
+                Some((prev_text, prev_cur)) => prev_text == text && *prev_cur == eff_cursor,
                 None => false,
             };
 
@@ -743,7 +771,11 @@ impl ClakContext {
             } else {
                 cur_byte
             };
-            let effective_cursor = if has_autocomplete { sel_start } else { cursor };
+            let effective_cursor = if has_autocomplete {
+                sel_start
+            } else {
+                eff_cursor
+            };
             let before_cur = &text[..effective_cur_byte];
             let word = extract_word_trimmed(before_cur);
 
@@ -777,13 +809,17 @@ impl ClakContext {
             }
 
             // word seeding from surrounding text before cursor
-            let is_seed_key = is_modifier_for_method(self.engine.method(), key_ch);
             let right_is_ident_sep = is_right_ident_separator(&text[cur_byte..]);
-            let can_seed_autocomplete =
-                has_autocomplete && is_single_line && sel_start == cursor && sel_end == char_count;
+            let can_seed_autocomplete = has_autocomplete
+                && is_single_line
+                && sel_start == eff_cursor
+                && sel_end == char_count;
+            let old_word_preview = extract_word_immediate(before_cur);
+            let is_seed_key = is_modifier_for_method(self.engine.method(), key_ch)
+                || (!old_word_preview.is_ascii() && key_ch.is_alphabetic());
             if !is_stale
                 && (!has_autocomplete || can_seed_autocomplete)
-                && (cursor == anchor || can_seed_autocomplete)
+                && (eff_cursor == eff_anchor || can_seed_autocomplete)
                 && self.last_composed.is_empty()
                 && cur_byte > 0
                 && is_seed_key
@@ -977,19 +1013,41 @@ impl ClakContext {
     }
 
     fn push_recent_line(&mut self, text: &str) {
-        self.recent_line.push_str(text);
-        let char_len = self.recent_line.chars().count();
-        if char_len > 160 {
-            let drop_chars = char_len - 160;
-            if let Some((byte_idx, _)) = self.recent_line.char_indices().nth(drop_chars) {
-                self.recent_line.drain(..byte_idx);
+        let added_chars = text.chars().count();
+        let total_chars = self.recent_line.chars().count();
+        let cur = self.recent_cursor.min(total_chars);
+        let byte_idx = self
+            .recent_line
+            .char_indices()
+            .nth(cur)
+            .map(|(i, _)| i)
+            .unwrap_or(self.recent_line.len());
+        self.recent_line.insert_str(byte_idx, text);
+        self.recent_cursor = cur + added_chars;
+
+        let new_len = total_chars + added_chars;
+        if new_len > 160 {
+            let drop_chars = new_len - 160;
+            if let Some((drop_byte, _)) = self.recent_line.char_indices().nth(drop_chars) {
+                self.recent_line.drain(..drop_byte);
+                self.recent_cursor = self.recent_cursor.saturating_sub(drop_chars);
             }
         }
     }
 
     fn pop_recent_line(&mut self, count: usize) {
         for _ in 0..count {
-            self.recent_line.pop();
+            if self.recent_cursor == 0 {
+                break;
+            }
+            let target_char = self.recent_cursor - 1;
+            if let Some((start_byte, ch)) = self.recent_line.char_indices().nth(target_char) {
+                self.recent_line
+                    .drain(start_byte..start_byte + ch.len_utf8());
+                self.recent_cursor = target_char;
+            } else {
+                break;
+            }
         }
     }
 
@@ -1119,5 +1177,58 @@ mod tests {
         assert_eq!(act.action_type, ACTION_REPLACE);
         assert!(ctx.uncommit_candidate.is_none());
         assert_eq!(ctx.raw_buffer, "");
+    }
+
+    #[test]
+    fn test_edit_earlier_word_via_backspace_without_surrounding_text() {
+        let mut ctx = ClakContext::new(Method::Telex);
+
+        for ch in "xin chaof cacs".chars() {
+            let sym = if ch == ' ' { 0x20 } else { ch as u32 };
+            ctx.process_key(sym, &ch.to_string(), false, None, 0, 0);
+        }
+        assert_eq!(ctx.recent_line, "xin chào các");
+
+        // backspace 4 times (" các") back to "xin chào"
+        for _ in 0..4 {
+            ctx.process_key(0xff08, "", false, None, 0, 0);
+        }
+        assert_eq!(ctx.recent_line, "xin chào");
+
+        // type 's' to change "chào" -> "cháo"
+        let act = ctx.process_key('s' as u32, "s", false, None, 0, 0);
+        assert_eq!(act.action_type, ACTION_REPLACE);
+        assert_eq!(ctx.last_composed, "cháo");
+        assert_eq!(ctx.recent_line, "xin cháo");
+    }
+
+    #[test]
+    fn test_edit_earlier_word_via_left_arrow_without_surrounding_text() {
+        let mut ctx = ClakContext::new(Method::Telex);
+
+        for ch in "xin chaof cacs".chars() {
+            let sym = if ch == ' ' { 0x20 } else { ch as u32 };
+            ctx.process_key(sym, &ch.to_string(), false, None, 0, 0);
+        }
+        // move left 4 times (" các") to end of "chào"
+        for _ in 0..4 {
+            ctx.process_key(0xff51, "", false, None, 0, 0);
+        }
+        let act = ctx.process_key('s' as u32, "s", false, None, 0, 0);
+        assert_eq!(act.action_type, ACTION_REPLACE);
+        assert_eq!(ctx.last_composed, "cháo");
+        assert_eq!(ctx.recent_line, "xin cháo các");
+    }
+
+    #[test]
+    fn test_continue_non_ascii_word_with_consonant_then_tone() {
+        let mut ctx = ClakContext::new(Method::Telex);
+        let act1 = ctx.process_key('p' as u32, "p", false, Some("tiế"), 3, 3);
+        assert_eq!(act1.action_type, ACTION_FORWARD);
+        assert_eq!(ctx.last_composed, "tiếp");
+
+        let act2 = ctx.process_key('j' as u32, "j", false, Some("tiếp"), 4, 4);
+        assert_eq!(act2.action_type, ACTION_REPLACE);
+        assert_eq!(ctx.last_composed, "tiệp");
     }
 }

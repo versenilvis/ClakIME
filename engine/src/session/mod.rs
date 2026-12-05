@@ -182,8 +182,11 @@ impl ClakSession {
         self.last_autofix_commit.as_ptr()
     }
 
-    pub fn reset(&mut self, _force: bool) {
+    pub fn reset(&mut self, force: bool) {
         self.ctx.reset();
+        if force {
+            self.ctx.clear_recent_line();
+        }
         self.key_buffer.clear();
         self.fallback_seq = self.fallback_seq.wrapping_add(1);
         self.state = SessionState::Idle;
