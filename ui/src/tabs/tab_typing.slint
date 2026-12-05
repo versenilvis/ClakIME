@@ -95,12 +95,12 @@ export component TabTyping inherits VerticalLayout {
         }
 
         Rectangle {
-            width: 78px;
-            height: 32px;
-            border-radius: Theme.radius-sm;
-            background: root.new_macro_tab_only ? #1f332c : (tab_opt_ta.has-hover ? #ffffff10 : #16161a);
-            border-width: 1px;
-            border-color: root.new_macro_tab_only ? #61ffca55 : #ffffff18;
+            width: 72px;
+            height: root.is-wide ? 34px : 28px;
+            border-radius: 6px;
+            background: root.new_macro_tab_only
+                ? (tab_opt_ta.has-hover ? #ffffff : #e6e6e6)
+                : (tab_opt_ta.has-hover ? #363636 : #282828);
 
             tab_opt_ta := TouchArea {
                 enabled: root.macros_enabled;
@@ -111,9 +111,9 @@ export component TabTyping inherits VerticalLayout {
             }
 
             Text {
-                text: root.new_macro_tab_only ? "Chỉ Tab" : "Space/Tab";
-                color: root.new_macro_tab_only ? #61ffca : Theme.text-secondary;
-                font-size: 11px;
+                text: root.new_macro_tab_only ? "TAB" : "SPACE";
+                color: root.new_macro_tab_only ? #000000 : (tab_opt_ta.has-hover ? #ffffff : #d4d4d4);
+                font-size: root.is-wide ? 12px : 11px;
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -209,42 +209,66 @@ export component TabTyping inherits VerticalLayout {
                                 spacing: 8px;
                                 alignment: center;
 
-                                Rectangle {
-                                    width: item.is_dynamic ? 82px : 74px;
-                                    height: 24px;
-                                    border-radius: 5px;
-                                    background: item.is_dynamic ? #182924 : (item.tab_only ? #1f2433 : #1a1a1f);
-                                    border-width: 1px;
-                                    border-color: item.is_dynamic ? #61ffca44 : (item.tab_only ? #7aa2f744 : #ffffff18);
+                                if !item.is_builtin: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: root.is-wide ? 34px : 28px;
+                                        height: root.is-wide ? 34px : 28px;
+                                        border-radius: 6px;
+                                        background: del_ta.has-hover ? #c5585830 : #c558581a;
 
-                                    row_tab_ta := TouchArea {
-                                        enabled: !item.is_dynamic;
-                                        mouse-cursor: item.is_dynamic ? default : pointer;
-                                        clicked => {
-                                            root.toggle_macro_tab(idx);
-                                            root.changed();
+                                        animate background {
+                                            duration: 120ms;
+                                            easing: ease-out;
                                         }
-                                    }
 
-                                    Text {
-                                        text: item.is_dynamic ? "ĐỘNG · Tab" : (item.tab_only ? "Chỉ Tab" : "Space/Tab");
-                                        color: item.is_dynamic ? #61ffca : (item.tab_only ? #7aa2f7 : Theme.text-secondary);
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                        del_ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.remove_macro(idx);
+                                                root.changed();
+                                            }
+                                        }
+
+                                        Image {
+                                            source: @image-url("../../assets/icons/trash.svg");
+                                            width: root.is-wide ? 18px : 15px;
+                                            height: root.is-wide ? 18px : 15px;
+                                            colorize: del_ta.has-hover ? #e57c7c : #c55858;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
                                     }
                                 }
 
-                                if !item.is_builtin: VerticalLayout {
+                                VerticalLayout {
                                     alignment: center;
-                                    GhostButton {
-                                        is-wide: root.is-wide;
-                                        text: "Xoá";
-                                        destructive: true;
-                                        clicked => {
-                                            root.remove_macro(idx);
-                                            root.changed();
+                                    Rectangle {
+                                        width: 68px;
+                                        height: root.is-wide ? 34px : 28px;
+                                        border-radius: 6px;
+                                        background: (item.is_dynamic || item.tab_only)
+                                            ? (row_tab_ta.has-hover && !item.is_dynamic ? #ffffff : #e6e6e6)
+                                            : (row_tab_ta.has-hover ? #363636 : #282828);
+
+                                        row_tab_ta := TouchArea {
+                                            enabled: !item.is_dynamic;
+                                            mouse-cursor: item.is_dynamic ? default : pointer;
+                                            clicked => {
+                                                root.toggle_macro_tab(idx);
+                                                root.changed();
+                                            }
+                                        }
+
+                                        Text {
+                                            text: (item.is_dynamic || item.tab_only) ? "TAB" : "SPACE";
+                                            color: (item.is_dynamic || item.tab_only)
+                                                ? #000000
+                                                : (row_tab_ta.has-hover ? #ffffff : #d4d4d4);
+                                            font-size: root.is-wide ? 12px : 11px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }
