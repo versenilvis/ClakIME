@@ -163,6 +163,12 @@ void AdaptivePacingEngine::configureGroup(PacingGroup group, uint32_t floor_dela
             g.metrics.hold_us = static_cast<uint32_t>(std::stoul(env_hold));
         } catch (...) {}
     }
+    ceiling_delay_ms = std::max(floor_delay_ms, ceiling_delay_ms);
+    ceiling_gap_ms = std::max(floor_gap_ms, ceiling_gap_ms);
+    if (g.metrics.floor_post_ms == floor_delay_ms && g.metrics.floor_gap_ms == floor_gap_ms &&
+        g.metrics.ceiling_post_ms == ceiling_delay_ms && g.metrics.ceiling_gap_ms == ceiling_gap_ms) {
+        return;
+    }
     g.metrics.floor_post_ms = floor_delay_ms;
     g.metrics.floor_gap_ms = floor_gap_ms;
     g.metrics.ceiling_post_ms = ceiling_delay_ms;
@@ -260,7 +266,7 @@ void AdaptivePacingEngine::onIncident(PacingGroup group, IncidentType incident, 
 }
 
 void AdaptivePacingEngine::observeTimerDrift(PacingGroup group, uint64_t deadline_us, uint64_t fired_at_us) {
-    if (!enabled_ || custom_mode_ || fired_at_us <= deadline_us || isSimpleBackoffMode() || utils::clakGetEnv("CLAK_PINNED_DELAY_MS")) {
+    if (!enabled_ || custom_mode_ || deadline_us == 0 || fired_at_us <= deadline_us || isSimpleBackoffMode() || utils::clakGetEnv("CLAK_PINNED_DELAY_MS")) {
         return;
     }
     uint64_t drift_us = fired_at_us - deadline_us;
@@ -469,7 +475,7 @@ uint32_t AdaptivePacingEngine::calculatePreDelay(PacingGroup group, uint64_t las
             return static_cast<uint32_t>(std::stoul(env_pre));
         } catch (...) {}
     }
-    if (last_commit_time_us == 0) {
+    if (!enabled_ || last_commit_time_us == 0) {
         return 0;
     }
     if (!isSimpleBackoffMode() && (group == PacingGroup::TerminalUinput || group == PacingGroup::SteamCEF)) {

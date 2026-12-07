@@ -47,6 +47,14 @@ ClakEngine::ClakEngine(fcitx::Instance* instance)
         auto& e = static_cast<fcitx::FocusInEvent&>(event);
         auto* ic = e.inputContext();
         if (!ic) return;
+        auto* previous = focused_context_.get();
+        focused_context_ = ic->watch();
+        // Some editors cycle focus on the same input context during a replacement.
+        if (previous && previous != ic) {
+          if (auto* state = previous->propertyFor(&factory_)) {
+            state->onFocusChanged();
+          }
+        }
         if (instance_->inputMethodEngine(ic) != this) return;
         attachTrayActions(ic);
       }));

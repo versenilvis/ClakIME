@@ -68,6 +68,12 @@ void ClakState::flushCollisionStats() {
     }
 }
 
+void ClakState::onFocusChanged() {
+    if (uinput_active_) {
+        abortUinputDeletion(false);
+    }
+}
+
 void ClakState::onDeactivate() {
     flushCollisionStats();
     surr_cursor_underflow_count_ = 0;
@@ -85,6 +91,9 @@ void ClakState::onDeactivate() {
 }
 
 ClakState::~ClakState() {
+    if (uinput_active_) {
+        uinput::UinputTool::instance().cancel_pending();
+    }
     flushCollisionStats();
     if (rust_session_) {
         clak_session_free(rust_session_);
@@ -320,40 +329,41 @@ void ClakState::observeTransactionLatency(uint64_t elapsed_us) {
     }
 }
 
-void ClakState::handleSafetyTimeout() {
-    uint64_t actual_fired_us = fcitx::now(CLOCK_MONOTONIC);
-    std::string app = appKey();
-    std::string site = activeSite();
-    bool is_draftjs = isDraftJsEditor() || config::isDraftJsSite(site) || config::isTikTokSite(site);
-    bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
-    pacing::PacingGroup pgroup = pacing::AdaptivePacingEngine::classify(app, site, is_address_bar_fix_, is_draftjs, is_terminal);
-    pacing_engine_.observeTimerDrift(pgroup, 0, actual_fired_us);
-    pacing_engine_.onIncident(pgroup, pacing::IncidentType::PacingStarvation, actual_fired_us);
-
-    size_t emitted = uinput::UinputTool::instance().cancel_pending();
-    size_t exp = expectedBackspaces();
-    size_t cur = currentBackspaceCount();
-    size_t expected_in_flight = (emitted > 0) ? emitted : exp;
-    if (expected_in_flight > cur) {
-        in_flight_sentinel_count_ = expected_in_flight - cur;
-        sentinel_grace_until_us_ = fcitx::now(CLOCK_MONOTONIC) + 500000;
+void ClakState::abortUinputDeletion(bool replay_keys) {
+    auto& device = uinput::UinputTool::instance();
+    const size_t emitted = device.cancel_pending();
+    const size_t received = currentBackspaceCount();
+    if (emitted > received) {
+        // Fcitx reports a plain Backspace for both physical keys and loopbacks.
+        in_flight_sentinel_count_ = emitted - received;
+        sentinel_grace_until_us_ = fcitx::now(CLOCK_MONOTONIC) + 50000;
     }
+    device.consume_sentinel_emit_time_us();
+    uinput_active_ = false;
+    safety_timer_.reset();
+    commit_timer_.reset();
     is_address_bar_fix_ = false;
     is_selection_deletion_ = false;
-    last_uinput_finish_time_us_ = fcitx::now(CLOCK_MONOTONIC);
-    if (surr_lag_timer_) {
-        surr_lag_timer_.reset();
-    }
+    word_used_uinput_ = false;
+    uncommitted_forward_count_ = 0;
+    surr_lag_timer_.reset();
+    surr_lag_retries_ = 0;
     is_surr_lag_replaying_ = false;
     verifier_.clearPending();
-    uinput::UinputTool::instance().consume_sentinel_emit_time_us();
+    caret_tracker_.reset();
+    hotkey_handler_.clearAutofix();
+    repeat_handler_.cancel();
+    executeSessionCommands(clak_session_abort_deletion(rust_session_, replay_keys));
+}
 
+void ClakState::handleSafetyTimeout(uint64_t deadline_us) {
+    const uint64_t actual_fired_us = fcitx::now(CLOCK_MONOTONIC);
+    pacing_engine_.observeTimerDrift(uinput_group_, deadline_us, actual_fired_us);
+    pacing_engine_.onIncident(uinput_group_, pacing::IncidentType::PacingStarvation, actual_fired_us);
     logCsv(0, "TIMEOUT");
     logLatency(op_group_, op_start_us_, "REPLACE_TIMEOUT");
     op_start_us_ = 0;
-
-    auto cmds = clak_session_on_timer_fired(rust_session_, CLAK_TIMER_SAFETY, actual_fired_us);
-    executeSessionCommands(cmds);
+    abortUinputDeletion(true);
 }
 
 void ClakState::finishUinputDeletion(uint64_t rtt_us) {
@@ -385,11 +395,15 @@ void ClakState::finishUinputDeletion(uint64_t rtt_us) {
 
     std::string app = appKey();
     std::string site = activeSite();
-    bool is_draftjs = isDraftJsEditor() || config::isDraftJsSite(site) || config::isTikTokSite(site);
-    bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
-    pacing::PacingGroup pgroup = pacing::AdaptivePacingEngine::classify(app, site, is_address_bar_fix_, is_draftjs, is_terminal);
-    pacing_engine_.recordRtt(pgroup, rtt_us, last_key_interval_us_);
-    pacing_engine_.onTransactionSuccess(pgroup);
+    const auto pgroup = uinput_group_;
+    const auto previous = pacing_engine_.metrics(pgroup);
+    const auto slow_ack_us = std::max<uint64_t>(20000, (uint64_t{previous.post_delay_ms} + 4) * 1000);
+    pacing_engine_.recordRtt(pgroup, rtt_us);
+    if (rtt_us >= slow_ack_us) {
+        pacing_engine_.onIncident(pgroup, pacing::IncidentType::SlowAck, last_uinput_finish_time_us_);
+    } else if (rtt_us > 0) {
+        pacing_engine_.onTransactionSuccess(pgroup);
+    }
     auto pm = pacing_engine_.metrics(pgroup);
     uint32_t active_post_delay = pm.post_delay_ms;
     const char* env_fixed_delay = utils::clakGetEnv("CLAK_FIXED_DELAY_MS");
@@ -411,7 +425,7 @@ void ClakState::finishUinputDeletion(uint64_t rtt_us) {
     logLatency(op_group_, op_start_us_, "REPLACE", "uinput");
     op_start_us_ = 0;
 
-    uint32_t compensation_ms = pacing_engine_.commitCompensation(pgroup);
+    uint32_t compensation_ms = pacing_engine_.isEnabled() ? pacing_engine_.commitCompensation(pgroup) : 0;
     if ((apps::isKonsoleApp(app) || apps::isKonsoleApp(site)) && compensation_ms < 8) {
         compensation_ms = 8;
     }

@@ -319,7 +319,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     pacing_engine_.setCustomMode(is_custom_preset);
 
     bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
-    pacing::PacingGroup pgroup = pacing::AdaptivePacingEngine::classify(app, site, is_address_bar, is_draftjs, is_terminal);
+    pacing::PacingGroup pgroup = pacing::AdaptivePacingEngine::classify(
+        app, site, is_address_bar || has_autofill_selection, is_draftjs, is_terminal);
     if (cfg) {
         uint32_t term_delay = clak_config_get_terminal_delay_ms(cfg);
         uint32_t term_gap = clak_config_get_terminal_gap_ms(cfg);
@@ -346,7 +347,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     if (fixed_override) {
         uint32_t f_delay = 10;
         try { f_delay = std::stoul(env_fixed_delay); } catch (...) {}
-        auto base_pacing = pacing_engine_.uinputPacing(pgroup, last_key_interval_us_);
+        auto base_pacing = pacing_engine_.uinputPacing(pgroup);
         uint32_t f_gap = base_pacing.gap_ms;
         if (env_fixed_gap) {
             try { f_gap = std::stoul(env_fixed_gap); } catch (...) {}
@@ -354,11 +355,21 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         pacing.post_delay_ms = f_delay;
         pacing.gap_ms = f_gap;
         pacing.hold_us = base_pacing.hold_us;
-        pacing_engine_.configureGroup(pgroup, f_delay, f_gap, f_delay, f_gap);
-    } else if (is_address_bar || has_autofill_selection || (isBrowser() && sym == FcitxKey_BackSpace)) {
-        pacing = {config::kAddressBarPostDelayMs, (isBrowser() && sym == FcitxKey_BackSpace) ? 4u : 2u};
+    } else if (isBrowser() && sym == FcitxKey_BackSpace) {
+        pacing = {config::kAddressBarPostDelayMs, 4};
+    } else if (is_address_bar || has_autofill_selection) {
+        pacing = {config::kAddressBarPostDelayMs, 2};
+        if (adaptive_enabled) {
+            const auto learned = pacing_engine_.uinputPacing(pgroup);
+            const auto limits = pacing_engine_.metrics(pgroup);
+            pacing.post_delay_ms = std::max(pacing.post_delay_ms, learned.post_delay_ms);
+            if (learned.gap_ms > limits.floor_gap_ms) {
+                pacing.gap_ms += learned.gap_ms - limits.floor_gap_ms;
+            }
+            pacing.hold_us = learned.hold_us;
+        }
     } else if (adaptive_enabled) {
-        pacing = pacing_engine_.uinputPacing(pgroup, last_key_interval_us_);
+        pacing = pacing_engine_.uinputPacing(pgroup);
     } else if (modal_handler_.isModalEditor() || config::isTerminalApp(app)) {
         pacing = {cfg ? clak_config_get_terminal_delay_ms(cfg) : config::kTerminalPostDelayMs,
                   cfg ? clak_config_get_terminal_gap_ms(cfg) : config::kTerminalGapMs};
@@ -418,6 +429,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
     }
     if (emitted_uinput) {
+        uinput_group_ = pgroup;
         if (valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
             surr_cursor_underflow_count_++;
             if (surr_cursor_underflow_count_ >= 3) {
@@ -580,7 +592,9 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
         if (profile) {
             profile->cancelCustomDeletion();
         }
-        if (isDeleting()) {
+        if (uinput_active_) {
+            abortUinputDeletion(true);
+        } else if (isDeleting()) {
             if (safety_timer_) {
                 safety_timer_.reset();
             }

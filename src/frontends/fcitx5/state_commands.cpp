@@ -146,20 +146,22 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                     executeSessionCommands(fallback_cmds);
                     return;
                 }
+                uinput_active_ = true;
                 word_used_uinput_ = true;
                 break;
             }
             case CLAK_CMD_START_TIMER: {
                 if (!engine_ || !engine_->instance()) break;
                 if (cmd.timer_id == CLAK_TIMER_SAFETY) {
+                    const uint64_t deadline_us = fcitx::now(CLOCK_MONOTONIC) + cmd.delay_us;
                     safety_timer_ = engine_->instance()->eventLoop().addTimeEvent(
                         CLOCK_MONOTONIC,
-                        fcitx::now(CLOCK_MONOTONIC) + cmd.delay_us,
+                        deadline_us,
                         1000,
-                        [this](fcitx::EventSourceTime*, uint64_t) {
+                        [this, deadline_us](fcitx::EventSourceTime*, uint64_t) {
                             if (safety_timer_) safety_timer_.reset();
                             if (isDeleting()) {
-                                handleSafetyTimeout();
+                                handleSafetyTimeout(deadline_us);
                             }
                             return true;
                         }
@@ -180,7 +182,8 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                 break;
             }
             case CLAK_CMD_CANCEL_TIMER: {
-                if (cmd.timer_id == CLAK_TIMER_SAFETY && safety_timer_) {
+                if (cmd.timer_id == CLAK_TIMER_SAFETY) {
+                    uinput_active_ = false;
                     safety_timer_.reset();
                 } else if (cmd.timer_id == CLAK_TIMER_COMMIT && commit_timer_) {
                     commit_timer_.reset();

@@ -127,7 +127,9 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
                 struct input_event down[2]{};
                 down[0] = { {}, EV_KEY, KEY_BACKSPACE, 1 };
                 down[1] = { {}, EV_SYN, SYN_REPORT, 0 };
-                (void)write(direct_fd_, down, sizeof(down));
+                if (write(direct_fd_, down, sizeof(down)) >= static_cast<ssize_t>(sizeof(down[0]))) {
+                    ++emitted_in_batch_;
+                }
 
                 struct timespec ts = {0, static_cast<long>(hold_us * 1000)};
                 nanosleep(&ts, nullptr);
@@ -142,7 +144,9 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
                 evs[1] = { {}, EV_SYN, SYN_REPORT, 0 };
                 evs[2] = { {}, EV_KEY, KEY_BACKSPACE, 0 };
                 evs[3] = { {}, EV_SYN, SYN_REPORT, 0 };
-                (void)write(direct_fd_, evs, sizeof(evs));
+                if (write(direct_fd_, evs, sizeof(evs)) >= static_cast<ssize_t>(sizeof(evs[0]))) {
+                    ++emitted_in_batch_;
+                }
             }
         };
 
@@ -160,13 +164,12 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
     }
 
     // paced uinput worker thread prevents blocking fcitx event loop
-    uint64_t batch_id = active_batch_id_.fetch_add(1, std::memory_order_acq_rel) + 1;
-    emitted_in_batch_.store(0, std::memory_order_release);
+    const uint64_t batch_id = active_batch_id_;
     uint64_t dispatch_start_us = monotonic_now_us();
 
     std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms, hold_us, batch_id, dispatch_start_us]() {
         auto is_cancelled = [this, batch_id, dispatch_start_us]() -> bool {
-            if (cancelled_batch_id_.load(std::memory_order_acquire) >= batch_id) {
+            if (active_batch_id_ != batch_id) {
                 return true;
             }
             if (monotonic_now_us() - dispatch_start_us > 800000ULL) {
@@ -177,17 +180,23 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
 
         if (pre_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(pre_delay_ms));
-            if (is_cancelled()) return;
         }
 
-        auto emit_bs = [this, hold_us]() {
+        auto emit_bs = [this, hold_us, &is_cancelled](bool sentinel) {
+            std::lock_guard<std::mutex> batch_lock(backspace_batch_mutex_);
+            if (is_cancelled()) return false;
             std::lock_guard<std::mutex> lock(uinput_mutex_);
-            if (direct_fd_ < 0) return;
+            if (direct_fd_ < 0) return false;
+            if (sentinel) {
+                sentinel_emit_time_us_.store(monotonic_now_us(), std::memory_order_release);
+            }
             if (hold_us > 0) {
                 struct input_event down[2]{};
                 down[0] = { {}, EV_KEY, KEY_BACKSPACE, 1 };
                 down[1] = { {}, EV_SYN, SYN_REPORT, 0 };
-                (void)write(direct_fd_, down, sizeof(down));
+                if (write(direct_fd_, down, sizeof(down)) >= static_cast<ssize_t>(sizeof(down[0]))) {
+                    ++emitted_in_batch_;
+                }
 
                 struct timespec ts = {0, static_cast<long>(hold_us * 1000)};
                 nanosleep(&ts, nullptr);
@@ -207,12 +216,16 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
                     int err = errno;
                     utils::clakLog("ERROR: uinput write failed: errno=" + std::to_string(err) + " (" + strerror(err) + ")");
                 }
+                if (written >= static_cast<ssize_t>(sizeof(evs[0]))) {
+                    ++emitted_in_batch_;
+                }
             }
-            emitted_in_batch_.fetch_add(1, std::memory_order_acq_rel);
+            return true;
         };
 
         // send deletion backspaces before the sentinel
         if (gap_ms == 0 && hold_us == 0 && count > 1) {
+            std::lock_guard<std::mutex> batch_lock(backspace_batch_mutex_);
             if (is_cancelled()) return;
             std::lock_guard<std::mutex> lock(uinput_mutex_);
             if (direct_fd_ >= 0) {
@@ -224,13 +237,15 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
                     evs.push_back({ {}, EV_KEY, KEY_BACKSPACE, 0 });
                     evs.push_back({ {}, EV_SYN, SYN_REPORT, 0 });
                 }
-                (void)write(direct_fd_, evs.data(), evs.size() * sizeof(struct input_event));
-                emitted_in_batch_.fetch_add(count - 1, std::memory_order_acq_rel);
+                const auto written = write(direct_fd_, evs.data(), evs.size() * sizeof(struct input_event));
+                if (written > 0) {
+                    const auto events = static_cast<size_t>(written) / sizeof(struct input_event);
+                    emitted_in_batch_ += (events + 3) / 4;
+                }
             }
         } else {
             for (size_t i = 0; i < count - 1; ++i) {
-                if (is_cancelled()) return;
-                emit_bs();
+                if (!emit_bs(false)) return;
                 if (gap_ms > 0 && i + 1 < count - 1) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
                 }
@@ -240,14 +255,9 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
         // wait for target app to finish deletion before dispatching sentinel
         if (count > 1 && post_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(post_delay_ms));
-            if (is_cancelled()) return;
         }
 
-        // record sentinel emission time immediately before dispatching sentinel
-        sentinel_emit_time_us_.store(monotonic_now_us(), std::memory_order_release);
-
-        // send final sentinel backspace
-        emit_bs();
+        emit_bs(true);
     }).detach();
 
     return true;
@@ -376,29 +386,45 @@ bool UinputTool::send_backspace_xtest(size_t count, uint32_t post_delay_ms, uint
     if (pre_delay_ms == 0 && (count == 1 || (post_delay_ms == 0 && gap_ms == 0))) {
         std::lock_guard<std::mutex> lock(xtest_mutex_);
         for (size_t i = 0; i < count; ++i) {
+            if (i + 1 == count) {
+                sentinel_emit_time_us_.store(monotonic_now_us(), std::memory_order_release);
+            }
             fake_fn(conn, kXcbKeyPress, kXcbBackSpaceCode, 0, 0, 0, 0, 0);
             fake_fn(conn, kXcbKeyRelease, kXcbBackSpaceCode, 0, 0, 0, 0, 0);
         }
         flush_fn(conn);
+        emitted_in_batch_ = count;
         return true;
     }
 
     // paced xtest worker thread prevents blocking fcitx event loop
-    std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms, fake_fn, flush_fn, conn]() {
+    const uint64_t batch_id = active_batch_id_;
+    const uint64_t dispatch_start_us = monotonic_now_us();
+    std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms, fake_fn, flush_fn, conn,
+                 batch_id, dispatch_start_us]() {
         if (pre_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(pre_delay_ms));
         }
 
-        auto emit_bs = [&]() {
+        auto emit_bs = [&](bool sentinel) {
+            std::lock_guard<std::mutex> batch_lock(backspace_batch_mutex_);
+            if (active_batch_id_ != batch_id || monotonic_now_us() - dispatch_start_us > 800000ULL) {
+                return false;
+            }
             std::lock_guard<std::mutex> lock(xtest_mutex_);
-            if (!xcb_conn_) return;
+            if (!xcb_conn_) return false;
+            if (sentinel) {
+                sentinel_emit_time_us_.store(monotonic_now_us(), std::memory_order_release);
+            }
             fake_fn(conn, kXcbKeyPress, kXcbBackSpaceCode, 0, 0, 0, 0, 0);
             fake_fn(conn, kXcbKeyRelease, kXcbBackSpaceCode, 0, 0, 0, 0, 0);
             flush_fn(conn);
+            ++emitted_in_batch_;
+            return true;
         };
 
         for (size_t i = 0; i < count - 1; ++i) {
-            emit_bs();
+            if (!emit_bs(false)) return;
             if (gap_ms > 0 && i + 1 < count - 1) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
             }
@@ -408,10 +434,7 @@ bool UinputTool::send_backspace_xtest(size_t count, uint32_t post_delay_ms, uint
             std::this_thread::sleep_for(std::chrono::milliseconds(post_delay_ms));
         }
 
-        // record sentinel emission time immediately before dispatching sentinel
-        sentinel_emit_time_us_.store(monotonic_now_us(), std::memory_order_release);
-
-        emit_bs();
+        emit_bs(true);
     }).detach();
 
     return true;
@@ -568,6 +591,9 @@ bool UinputTool::send_select(size_t count) {
 }
 
 bool UinputTool::send_backspace(size_t count, uint32_t post_delay_ms, uint32_t pre_delay_ms, uint32_t gap_ms, uint32_t hold_us) {
+    std::lock_guard<std::mutex> batch_lock(backspace_batch_mutex_);
+    ++active_batch_id_;
+    emitted_in_batch_ = 0;
     sentinel_emit_time_us_.store(0, std::memory_order_relaxed);
     if (mock_handler_) {
         return mock_handler_(count, post_delay_ms, pre_delay_ms, gap_ms, hold_us);

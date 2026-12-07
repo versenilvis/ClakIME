@@ -71,6 +71,7 @@ public:
   void cancelRepeat() { repeat_handler_.cancel(); }
   void flushCollisionStats();
   void onDeactivate();
+  void onFocusChanged();
   void setEnableRepeatForMock(bool enable) { repeat_handler_.setEnableRepeatForMock(enable); }
   apps::AppProfile* currentProfile();
   pacing::AdaptivePacingEngine& pacingEngine() { return pacing_engine_; }
@@ -78,7 +79,8 @@ public:
 
 private:
   void executeSessionCommands(const ClakSessionCommandList& list);
-  void handleSafetyTimeout();
+  void handleSafetyTimeout(uint64_t deadline_us);
+  void abortUinputDeletion(bool replay_keys);
   bool handleKey(const fcitx::Key& key);
   bool triggerShiftAutoFix() { return hotkey_handler_.triggerShiftAutoFix(); }
   void replayBufferedKeys(const std::string& initial_batch = "");
@@ -113,6 +115,8 @@ private:
 
   bool is_address_bar_fix_{false};
   bool is_selection_deletion_{false};
+  bool uinput_active_{false};
+  pacing::PacingGroup uinput_group_{pacing::PacingGroup::Default};
   uint64_t adaptive_extra_us_{0};
   uint32_t stable_transactions_count_{0};
   size_t in_flight_sentinel_count_{0};

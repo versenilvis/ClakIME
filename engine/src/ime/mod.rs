@@ -165,6 +165,16 @@ impl ClakContext {
         self.recent_cursor = 0;
     }
 
+    pub(crate) fn clear_edit_history(&mut self) {
+        self.last_committed = None;
+        self.uncommit_candidate = None;
+        self.pending_retype = None;
+        self.stale_surr = None;
+        self.just_deleted = false;
+        self.pre_expand_surr = None;
+        self.sentence_cap_state = SentenceCapState::Normal;
+    }
+
     pub fn process_key(
         &mut self,
         key_sym: u32,

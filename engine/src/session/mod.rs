@@ -612,6 +612,20 @@ impl ClakSession {
         self.prepare_command_list()
     }
 
+    pub fn abort_deletion(&mut self, replay_keys: bool) -> ClakSessionCommandList {
+        let keys = std::mem::take(&mut self.key_buffer);
+        self.reset(true);
+        self.ctx.clear_edit_history();
+        self.key_buffer = keys;
+        if replay_keys {
+            // The text before the cursor is unknown after a partial deletion.
+            self.flush_buffer_as_forwards();
+        } else {
+            self.key_buffer.clear();
+        }
+        self.prepare_command_list()
+    }
+
     fn finish_deletion(&mut self, pending_commit: &str, _fallback_seq: u64) {
         self.push_cancel_timer(TIMER_SAFETY);
         self.push_cancel_timer(TIMER_COMMIT);

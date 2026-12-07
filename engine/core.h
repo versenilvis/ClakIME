@@ -217,6 +217,10 @@ ClakSessionCommandList clak_session_on_timer_fired(
     uint32_t timer_id,
     uint64_t timestamp_us);
 
+ClakSessionCommandList clak_session_abort_deletion(
+    ClakSession *session,
+    bool replay_keys);
+
 #ifdef __cplusplus
 }
 #endif

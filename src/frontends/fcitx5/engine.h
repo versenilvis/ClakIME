@@ -102,6 +102,7 @@ private:
     ClakSettingsAction settings_action_;
     std::vector<fcitx::ScopedConnection> tray_connections_;
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> event_watchers_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> focused_context_;
 
     void initTrayActions();
     void unregisterTrayActions();

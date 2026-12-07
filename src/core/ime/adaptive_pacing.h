@@ -23,7 +23,8 @@ enum class IncidentType {
     KeyInterruption,       // user key collided while uinput was in flight
     SelectionTimeout,      // deliberate 250ms selection timeout
     AddressBarDelay,       // deliberate 20ms autofill delay
-    SurroundingMismatch    // surrounding text verification detected mismatch
+    SurroundingMismatch,   // surrounding text verification detected mismatch
+    SlowAck                // sentinels are returning late
 };
 
 struct PacingMetrics {

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <fcitx/instance.h>
 #include <fcitx-utils/event.h>
 #include "mock_input_context.h"
@@ -192,7 +193,7 @@ TEST_F(RegressionCorpusTest, test_regression_docs_cascading_chars) {
 }
 
 TEST_F(RegressionCorpusTest, test_regression_laf_sentinel_timeout) {
-    // when loopback sentinel is lost during standard typing, safety timer recovers fast (~50ms)
+    // A missing sentinel leaves the replacement unconfirmed.
     platform::setMockActiveWindow(platform::WindowInfo{"zen", "Zen Browser", 1234});
     MockInputContext ic(instance_->inputContextManager(), "zen");
     ime::ClakState state(engine_.get(), &ic);
@@ -220,8 +221,7 @@ TEST_F(RegressionCorpusTest, test_regression_laf_sentinel_timeout) {
     instance_->eventLoop().exec();
 
     EXPECT_FALSE(state.isDeleting());
-    ASSERT_FALSE(ic.commits.empty());
-    EXPECT_EQ(ic.commits.back(), "đ");
+    EXPECT_EQ(std::count(ic.commits.begin(), ic.commits.end(), "đ"), 0);
 }
 
 TEST_F(RegressionCorpusTest, test_regression_rapid_selection_deletion) {
@@ -246,7 +246,7 @@ TEST_F(RegressionCorpusTest, test_regression_rapid_selection_deletion) {
 
     EXPECT_TRUE(state.isDeleting());
     EXPECT_TRUE(state.isSelectionDeletion());
-    // verify safety timer was armed with 250ms selection timeout instead of 50ms
+    // Verify that the selection timeout is armed.
     EXPECT_GE(state.safetyTimerTime(), before_type_us + config::kSelectionDeletionTimeoutUs);
 
     // at 600ms, the 250ms selection timer has fired and recovered state cleanly
@@ -262,8 +262,7 @@ TEST_F(RegressionCorpusTest, test_regression_rapid_selection_deletion) {
     instance_->eventLoop().exec();
 
     EXPECT_FALSE(state.isDeleting());
-    ASSERT_FALSE(ic.commits.empty());
-    EXPECT_EQ(ic.commits.back(), "đ");
+    EXPECT_EQ(std::count(ic.commits.begin(), ic.commits.end(), "đ"), 0);
 }
 
 TEST_F(RegressionCorpusTest, test_regression_safety_timer_self_reset_crash) {
@@ -297,8 +296,7 @@ TEST_F(RegressionCorpusTest, test_regression_safety_timer_self_reset_crash) {
     });
 
     EXPECT_FALSE(state.isDeleting());
-    ASSERT_FALSE(ic.commits.empty());
-    EXPECT_EQ(ic.commits.back(), "đ");
+    EXPECT_EQ(std::count(ic.commits.begin(), ic.commits.end(), "đ"), 0);
 }
 
 TEST_F(RegressionCorpusTest, test_regression_gecko_stale_surrounding) {

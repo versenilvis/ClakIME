@@ -922,6 +922,21 @@ pub unsafe extern "C" fn clak_session_on_sentinel_received(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn clak_session_abort_deletion(
+    session: *mut session::ClakSession,
+    replay_keys: bool,
+) -> session::ClakSessionCommandList {
+    if let Some(s) = unsafe { session.as_mut() } {
+        s.abort_deletion(replay_keys)
+    } else {
+        session::ClakSessionCommandList {
+            count: 0,
+            commands: std::ptr::null(),
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn clak_session_on_timer_fired(
     session: *mut session::ClakSession,
     timer_id: u32,
