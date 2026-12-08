@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.10.2](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.2) - 2026-12-08
+
+### Bug fixes
+
+- Retain adaptive pacing and abort unconfirmed replacements ([ea8717](https://github.com/versenilvis/ClakIME/commit/ea8717790e5ac8cb6474dc9e5296c13777e43dde))
+- Retain adaptive pacing and abort unconfirmed replacements ([236057](https://github.com/versenilvis/ClakIME/commit/2360574c9423676815bfe609ed39f224c1d13a00))
+- Apply initial group settings before preserving learned delay ([f5cc38](https://github.com/versenilvis/ClakIME/commit/f5cc385de3d67f2ab7fc8d19e47126dbe6c72ffe))
+
 ## [v0.10.1](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.1) - 2026-12-05
 
 ### Bug fixes
