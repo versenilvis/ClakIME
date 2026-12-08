@@ -64,6 +64,7 @@ public:
     void observeTimerDrift(PacingGroup group, uint64_t deadline_us, uint64_t fired_at_us);
     void onTransactionSuccess(PacingGroup group);
     void recordRtt(PacingGroup group, uint64_t rtt_us, uint64_t key_interval_us = 0);
+    void observeAck(PacingGroup group, uint64_t rtt_us, uint64_t now_us);
 
     // retrieval
     PacingMetrics metrics(PacingGroup group) const;

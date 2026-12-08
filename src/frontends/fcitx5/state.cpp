@@ -396,14 +396,7 @@ void ClakState::finishUinputDeletion(uint64_t rtt_us) {
     std::string app = appKey();
     std::string site = activeSite();
     const auto pgroup = uinput_group_;
-    const auto previous = pacing_engine_.metrics(pgroup);
-    const auto slow_ack_us = std::max<uint64_t>(20000, (uint64_t{previous.post_delay_ms} + 4) * 1000);
-    pacing_engine_.recordRtt(pgroup, rtt_us);
-    if (rtt_us >= slow_ack_us) {
-        pacing_engine_.onIncident(pgroup, pacing::IncidentType::SlowAck, last_uinput_finish_time_us_);
-    } else if (rtt_us > 0) {
-        pacing_engine_.onTransactionSuccess(pgroup);
-    }
+    pacing_engine_.observeAck(pgroup, rtt_us, last_uinput_finish_time_us_);
     auto pm = pacing_engine_.metrics(pgroup);
     uint32_t active_post_delay = pm.post_delay_ms;
     const char* env_fixed_delay = utils::clakGetEnv("CLAK_FIXED_DELAY_MS");

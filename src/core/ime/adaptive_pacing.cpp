@@ -429,6 +429,18 @@ void AdaptivePacingEngine::recordRtt(PacingGroup group, uint64_t rtt_us, uint64_
     }
 }
 
+void AdaptivePacingEngine::observeAck(PacingGroup group, uint64_t rtt_us, uint64_t now_us) {
+    if (rtt_us == 0) return;
+    const auto previous = metrics(group);
+    const auto slow_ack_us = std::max<uint64_t>(20000, (uint64_t{previous.post_delay_ms} + 4) * 1000);
+    recordRtt(group, rtt_us);
+    if (rtt_us >= slow_ack_us) {
+        onIncident(group, IncidentType::SlowAck, now_us);
+    } else {
+        onTransactionSuccess(group);
+    }
+}
+
 PacingMetrics AdaptivePacingEngine::metrics(PacingGroup group) const {
     return getGroup(group).metrics;
 }

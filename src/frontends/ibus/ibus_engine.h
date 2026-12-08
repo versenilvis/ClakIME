@@ -43,7 +43,8 @@ private:
     bool handleKey(const platform::KeyEventInfo& key);
     void executeSessionCommands(const ClakSessionCommandList& list);
     void finishUinputDeletion(uint64_t rtt_us = 0);
-    void handleSafetyTimeout();
+    void handleSafetyTimeout(uint64_t deadline_us);
+    void abortUinputDeletion(bool replay_keys);
     void replayBufferedKeys(const std::string& initial_batch = "");
     void doCommitDirect(const std::string& text);
     void forwardBackspacePressRelease(size_t count);
@@ -66,14 +67,12 @@ private:
     platform::SurroundingSnapshot cached_surr_;
     uint64_t last_commit_time_us_{0};
     uint64_t last_uinput_finish_time_us_{0};
-    uint64_t last_key_time_us_{0};
-    uint64_t last_key_interval_us_{0};
     uint64_t sentinel_grace_until_us_{0};
     size_t in_flight_sentinel_count_{0};
     size_t surr_lag_retries_{0};
     bool is_surr_lag_replaying_{false};
-    bool is_address_bar_fix_{false};
-    bool is_selection_deletion_{false};
+    bool uinput_active_{false};
+    pacing::PacingGroup uinput_group_{pacing::PacingGroup::Default};
     bool word_used_uinput_{false};
 
     ime::SurroundingVerifier verifier_;
