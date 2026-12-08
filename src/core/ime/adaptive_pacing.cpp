@@ -165,10 +165,11 @@ void AdaptivePacingEngine::configureGroup(PacingGroup group, uint32_t floor_dela
     }
     ceiling_delay_ms = std::max(floor_delay_ms, ceiling_delay_ms);
     ceiling_gap_ms = std::max(floor_gap_ms, ceiling_gap_ms);
-    if (g.metrics.floor_post_ms == floor_delay_ms && g.metrics.floor_gap_ms == floor_gap_ms &&
+    if (g.configured && g.metrics.floor_post_ms == floor_delay_ms && g.metrics.floor_gap_ms == floor_gap_ms &&
         g.metrics.ceiling_post_ms == ceiling_delay_ms && g.metrics.ceiling_gap_ms == ceiling_gap_ms) {
         return;
     }
+    g.configured = true;
     g.metrics.floor_post_ms = floor_delay_ms;
     g.metrics.floor_gap_ms = floor_gap_ms;
     g.metrics.ceiling_post_ms = ceiling_delay_ms;

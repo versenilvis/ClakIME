@@ -100,6 +100,7 @@ private:
         std::deque<uint64_t> incident_timestamps_us;
         std::deque<uint32_t> rtt_samples;
         uint64_t last_key_interval_us{0};
+        bool configured{false};
     };
 
     GroupState& getGroup(PacingGroup group);

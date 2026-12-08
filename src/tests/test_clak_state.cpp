@@ -117,10 +117,10 @@ TEST_F(ClakStateTest, GivenStaleSurroundingText3TimesInRow_FallsBackToUinput) {
     EXPECT_TRUE(ic.deletions.empty());
 }
 
-TEST_F(ClakStateTest, GivenSentinelNeverArrives_SafetyTimerFires_RecoversAndCommits) {
-    // lost sentinel backspace should recover via safety timer without deadlock
+TEST_F(ClakStateTest, GivenSentinelNeverArrives_SafetyTimerFires_AbortsReplacement) {
     platform::setMockActiveWindow(platform::WindowInfo{"zen", "Zen Browser", 1234});
     MockInputContext ic(instance_->inputContextManager(), "zen");
+    ic.auto_update_surrounding = true;
     ime::ClakState state(engine_.get(), &ic);
 
     uinput::UinputTool::instance().setMockHandler([](size_t, uint32_t, uint32_t, uint32_t) {
@@ -134,6 +134,9 @@ TEST_F(ClakStateTest, GivenSentinelNeverArrives_SafetyTimerFires_RecoversAndComm
 
     EXPECT_TRUE(state.isDeleting());
     EXPECT_EQ(state.pendingCommitString(), "đ");
+    const auto text_before_timeout = ic.surroundingText().text();
+    ic.typeString("xy", &state);
+    ASSERT_EQ(state.bufferedKeysCount(), 2u);
 
     // run event loop on the same thread with an exit timer after safety timer
     auto exit_timer = instance_->eventLoop().addTimeEvent(
@@ -148,8 +151,11 @@ TEST_F(ClakStateTest, GivenSentinelNeverArrives_SafetyTimerFires_RecoversAndComm
     instance_->eventLoop().exec();
 
     EXPECT_FALSE(state.isDeleting());
-    ASSERT_EQ(ic.commits.size(), 1);
-    EXPECT_EQ(ic.commits.back(), "đ");
+    EXPECT_TRUE(state.pendingCommitString().empty());
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_TRUE(ic.commits.empty());
+    EXPECT_TRUE(ic.deletions.empty());
+    EXPECT_EQ(ic.surroundingText().text(), text_before_timeout + "xy");
 }
 
 TEST_F(ClakStateTest, GivenKeysBufferedDuringDelete_ReplaysInOriginalOrder) {

@@ -228,6 +228,11 @@ TEST_F(AdaptivePacingTest, ConfigureGroupZeroFloorAppliesImmediately) {
     EXPECT_EQ(engine.metrics(PacingGroup::TerminalUinput).gap_ms, 0u);
     EXPECT_EQ(engine.metrics(PacingGroup::TerminalUinput).floor_post_ms, 0u);
     EXPECT_EQ(engine.metrics(PacingGroup::TerminalUinput).floor_gap_ms, 0u);
+
+    engine.recordRtt(PacingGroup::TerminalUinput, 60000ULL);
+    EXPECT_EQ(engine.metrics(PacingGroup::TerminalUinput).post_delay_ms, 30u);
+    engine.configureGroup(PacingGroup::TerminalUinput, 0, 0, 30, 10);
+    EXPECT_EQ(engine.metrics(PacingGroup::TerminalUinput).post_delay_ms, 30u);
 }
 
 TEST_F(AdaptivePacingTest, FastDecayWhenRttLow) {
