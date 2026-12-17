@@ -142,7 +142,7 @@ private:
   uint64_t last_key_interval_us_{0};
   uint64_t last_uinput_finish_time_us_{0};
   uint64_t last_selection_time_us_{0};
-  bool address_bar_has_space_{false};
+  bool address_bar_hint_{false};
 
   RepeatHandler repeat_handler_;
   ModalHandler modal_handler_;

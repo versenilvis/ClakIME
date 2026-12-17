@@ -122,6 +122,22 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                            ic_->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText);
     const auto& surr = ic_->surroundingText();
 
+    // Ardia's Wayland palette inherits the active tab's editor profile.
+    // A newline placeholder can survive focus changes even when the real
+    // text and inline completion are unavailable to the input method.
+    const auto flags = ic_->capabilityFlags();
+    const bool ardia_single_line = app == "ardia" &&
+        !flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
+        !flags.test(fcitx::CapabilityFlag::Multiline);
+    const bool ardia_wayland = ardia_single_line && has_surrounding &&
+        flags.test(fcitx::CapabilityFlag::ClientUnfocusCommit) &&
+        ic_->frontend() && std::string_view(ic_->frontend()) == "wayland_v2";
+    const bool ardia_placeholder = ardia_wayland && surr.isValid() &&
+        surr.cursor() == surr.anchor() &&
+        (surr.text().empty() || surr.text() == "\n" || surr.text() == "\n\n");
+    const bool ardia_direct = ardia_single_line && (!surr.isValid() || ardia_placeholder);
+    if (ardia_placeholder) has_surrounding = false;
+
     if (sym == FcitxKey_BackSpace && has_surrounding && surr.isValid()) {
         if (surr.cursor() == 0 || surr.cursor() != surr.anchor()) {
             reset(/*force=*/true);
@@ -383,9 +399,13 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                   cfg ? clak_config_get_heavy_app_gap_ms(cfg) : 4};
     }
 
+    if (!fixed_override && ardia_direct && deletion_mode == CLAK_DELETION_UINPUT) {
+        pacing.post_delay_ms = std::max(pacing.post_delay_ms, config::kAddressBarPostDelayMs);
+    }
+
     if (!fixed_override) {
         auto snap = toSnapshot(surr);
-        if (snap.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
+        if (!ardia_placeholder && snap.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
             uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(snap) ? 60u : 40u;
             pacing.post_delay_ms = std::max(pacing.post_delay_ms, settle_delay);
         } else if (de::isKdeSession()) {
@@ -393,6 +413,17 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
     }
     uint32_t pre_delay = pacing_engine_.calculatePreDelay(pgroup, last_commit_time_us_, now_us);
+
+    // A hidden inline completion absorbs the first Backspace. Replace it with
+    // a space (or append one when there is no completion), then erase that
+    // space and the old Telex suffix in the same tracked uinput batch.
+    const bool clear_completion = ardia_wayland && ardia_direct && deletion_mode == CLAK_DELETION_UINPUT &&
+        ((sym >= 'a' && sym <= 'z') || (sym >= 'A' && sym <= 'Z') || (sym >= '0' && sym <= '9'));
+    if (clear_completion) {
+        autofill_extra = 1;
+        pre_delay = std::max(pre_delay, 8u);
+        pacing.gap_ms = std::max(pacing.gap_ms, 2u);
+    }
 
     bool recent_selection = (last_selection_time_us_ > 0) && (now_us - last_selection_time_us_ < 1500000);
     bool has_selection = has_surrounding && surr.isValid() && (surr.cursor() != surr.anchor());
@@ -429,7 +460,21 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
     }
     if (emitted_uinput) {
+        if (clear_completion) doCommitString(" ");
         uinput_group_ = pgroup;
+        if (is_address_bar && config::isChromiumApp(app)) {
+            address_bar_hint_ = true;
+        }
+        if (utils::isLogEnabled() && isBrowser()) {
+            utils::clakLog("[BROWSER] profile=" + op_group_ +
+                           " flags=" + std::to_string(ic_->capabilityFlags().toInteger()) +
+                           " valid=" + std::to_string(surr.isValid()) +
+                           " placeholder=" + std::to_string(ardia_placeholder) +
+                           " clear_completion=" + std::to_string(clear_completion) +
+                           " selection=" + std::to_string(has_selection) +
+                           " extra=" + std::to_string(autofill_extra) +
+                           " delay_ms=" + std::to_string(pacing.post_delay_ms));
+        }
         if (valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
             surr_cursor_underflow_count_++;
             if (surr_cursor_underflow_count_ >= 3) {
@@ -452,7 +497,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         } else {
             last_text_len_ = 1;
         }
-        if (shouldDirectCommitPrintableKey(sym, has_ctrl_alt, fcitx::now(CLOCK_MONOTONIC)) && !key_str.empty()) {
+        if (!key_str.empty() && ((ardia_direct && sym >= 0x20 && sym < 0xff00 && !has_ctrl_alt) ||
+            shouldDirectCommitPrintableKey(sym, has_ctrl_alt, fcitx::now(CLOCK_MONOTONIC)))) {
             doCommitString(key_str);
             logLatency(currentProfile()->name(), op_start_us_, "COMMIT");
             op_start_us_ = 0;
@@ -615,6 +661,11 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
             }
         }
         reset(/*force=*/true);
+        if (!is_shift && !is_super && isBrowser() &&
+            ((is_ctrl && !is_alt && (sym == FcitxKey_l || sym == FcitxKey_L)) ||
+             (is_alt && !is_ctrl && (sym == FcitxKey_d || sym == FcitxKey_D)))) {
+            address_bar_hint_ = true;
+        }
 
         if (sym == FcitxKey_BackSpace) {
             uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
@@ -701,10 +752,8 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
 
     repeat_handler_.cancel();
 
-    if (sym == FcitxKey_space || sym == FcitxKey_KP_Space) {
-        address_bar_has_space_ = true;
-    } else if (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter || sym == FcitxKey_Escape) {
-        address_bar_has_space_ = false;
+    if (is_plain_tab || sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) {
+        address_bar_hint_ = false;
     }
 
     if (!isDeleting()) {

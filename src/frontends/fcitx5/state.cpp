@@ -69,12 +69,14 @@ void ClakState::flushCollisionStats() {
 }
 
 void ClakState::onFocusChanged() {
+    address_bar_hint_ = false;
     if (uinput_active_) {
         abortUinputDeletion(false);
     }
 }
 
 void ClakState::onDeactivate() {
+    address_bar_hint_ = false;
     flushCollisionStats();
     surr_cursor_underflow_count_ = 0;
     caret_tracker_.reset();
@@ -145,6 +147,7 @@ void ClakState::reset(bool force) {
                        " fwd=" + std::to_string(uncommitted_forward_count_) +
                        " buf_len=" + std::to_string(bufferedKeysCount()) + ") app=" + app + " site='" + site + "'");
     }
+    address_bar_hint_ = false;
     uncommitted_forward_count_ = 0;
     last_text_len_ = 0;
     if (safety_timer_) {
@@ -187,7 +190,6 @@ void ClakState::reset(bool force) {
         }
         vscode_invalid_surr_count_ = 0;
         last_vscode_uinput_commit_.clear();
-        address_bar_has_space_ = false;
     } else {
         verifier_.clearPending();
     }
@@ -262,7 +264,22 @@ apps::AppProfile* ClakState::currentProfile() {
     bool is_url_site = is_browser && (site == "New Tab" || site == "about:blank" || site == "address-bar");
     bool is_url_shape = is_browser && app_mode == 0 && !apps::isMetaSite(site) && !apps::isMetaSite(app) &&
                         ic_ && looksLikeUrlAutofill(ic_->surroundingText());
-    bool is_address_bar = has_url_cap || is_url_site || is_url_shape;
+    // A Chromium completion may collapse after a Telex edit. Never carry the
+    // previous selection into a new edit or a different field.
+    if (address_bar_hint_) {
+        if (!ic_ || !is_browser || app_mode != 0 || profile_site_ != site || profile_app_ != app ||
+            ic_->capabilityFlags().test(fcitx::CapabilityFlag::Multiline)) {
+            address_bar_hint_ = false;
+        } else {
+            const auto& text = ic_->surroundingText();
+            const bool partial_selection = text.cursor() != text.anchor() && text.cursor() && text.anchor();
+            if (text.isValid() && ((!is_url_shape && partial_selection) ||
+                                   text.text().find('\n') != std::string::npos)) {
+                address_bar_hint_ = false;
+            }
+        }
+    }
+    bool is_address_bar = has_url_cap || is_url_site || is_url_shape || address_bar_hint_;
     bool is_draftjs = isDraftJsEditor();
     bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
 

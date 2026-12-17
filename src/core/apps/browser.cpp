@@ -46,6 +46,7 @@ bool isKnownGecko(const std::string& lower_app) {
 }
 
 bool isKnownChromium(const std::string& lower_app) {
+    if (lower_app == "ardia") return true;
     static const std::vector<std::string> chromium = {
         "chromium", "chrome", "google-chrome", "brave", "helium", "thorium",
         "vivaldi", "opera", "microsoft-edge", "edge", "cavalry", "electron"

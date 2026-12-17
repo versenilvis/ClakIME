@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <fcitx/instance.h>
+#include <fcitx/inputpanel.h>
 #include <fcitx-utils/event.h>
 #include "mock_input_context.h"
 #include "state.h"
@@ -42,6 +43,141 @@ protected:
     std::unique_ptr<fcitx::Instance> instance_;
     std::unique_ptr<ClakEngine> engine_;
 };
+
+TEST_F(RegressionCorpusTest, ArdiaWaylandCommitsImmediatelyWithoutPreedit) {
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::Preedit |
+                          fcitx::CapabilityFlag::FormattedPreedit | fcitx::CapabilityFlag::ClientUnfocusCommit);
+    ic.invalidateSurrounding();
+    ime::ClakState state(engine_.get(), &ic);
+    // Model the hidden selected suffix: a printable commit replaces it, but
+    // Backspace would only dismiss it without erasing the previous character.
+    std::string field;
+    bool selected = false;
+    ic.on_commit = [&](const std::string& text) {
+        selected = false;
+        field += text;
+    };
+    auto type = [&](const std::string& keys, bool suggest) {
+        for (char key : keys) {
+            EXPECT_TRUE(ic.typeChar(key, &state));
+            EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+            const size_t count = state.expectedBackspaces();
+            for (size_t i = 0; i < count; ++i) {
+                if (ic.sendCleanBackspace(&state)) continue;
+                if (selected) {
+                    selected = false;
+                } else {
+                    ASSERT_GT(field.size(), 1u);
+                    utils::popUtf8Chars(field, 1);
+                }
+            }
+            selected = suggest;
+        }
+    };
+    for (bool suggest : {false, true}) {
+        state.resetHard();
+        field = "#";
+        type("de", suggest);
+        EXPECT_EQ(field, "#de");
+        type("e", suggest);
+        EXPECT_EQ(field, "#dê");
+        type("epseek", suggest);
+        EXPECT_EQ(field, "#deepseek");
+        state.resetHard();
+        field = "#";
+        type("ddaay", suggest);
+        EXPECT_EQ(field, "#đây");
+    }
+    state.resetHard();
+    ic.setSurrounding("abc", 3, 3);
+    EXPECT_FALSE(ic.typeChar('a', &state));
+    state.resetHard();
+    ic.invalidateSurrounding();
+    ic.setMultilineCapability(true);
+    EXPECT_FALSE(ic.typeChar('a', &state));
+}
+
+TEST_F(RegressionCorpusTest, ArdiaPaletteIgnoresDraftJsTabAndNewlinePlaceholder) {
+    platform::setMockActiveWindow(platform::WindowInfo{"ardia", "Twitter - x.com", 1234});
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.invalidateSurrounding();
+    ASSERT_EQ(state.currentProfile()->name(), "DraftJS-Uinput");
+    for (bool placeholder : {false, true}) {
+        state.resetHard();
+        ic.invalidateSurrounding();
+        ic.typeString("de", &state);
+        if (placeholder) ic.setSurrounding("\n", 0, 0);
+        ic.typeChar('e', &state);
+        ASSERT_EQ(state.expectedBackspaces(), 3u);
+        ASSERT_FALSE(ic.commits.empty());
+        EXPECT_EQ(ic.commits.back(), " ");
+        for (int i = 0; i < 3; ++i) ic.sendCleanBackspace(&state);
+        EXPECT_EQ(ic.commits.back(), "ê");
+        EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+    }
+    state.resetHard();
+    ic.setSurrounding("note \n", 5, 5);
+    EXPECT_FALSE(ic.typeChar('d', &state));
+}
+
+TEST_F(RegressionCorpusTest, ArdiaDeepseekWithoutSurrounding) {
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ime::ClakState state(engine_.get(), &ic);
+    ic.invalidateSurrounding();
+    size_t replacements = 0;
+    uinput::UinputTool::instance().setMockHandler([&](size_t count, uint32_t delay, uint32_t, uint32_t) {
+        EXPECT_EQ(count, 2u); // One real Backspace and the sentinel.
+        EXPECT_GE(delay, config::kAddressBarPostDelayMs);
+        ++replacements;
+        return true;
+    });
+
+    ic.typeString("dee", &state);
+    ASSERT_TRUE(state.isDeleting());
+    ic.sendCleanBackspace(&state);
+    ic.sendCleanBackspace(&state);
+    ASSERT_FALSE(ic.commits.empty());
+    EXPECT_EQ(ic.commits.back(), "ê");
+    ic.typeChar('e', &state);
+    ASSERT_TRUE(state.isDeleting());
+    ic.sendCleanBackspace(&state);
+    ic.sendCleanBackspace(&state);
+    EXPECT_EQ(ic.commits.back(), "ee");
+    ic.typeString("pseek", &state);
+    EXPECT_EQ(replacements, 2u);
+}
+
+TEST_F(RegressionCorpusTest, ArdiaAddressHintDoesNotCarrySelectionOrCrossFields) {
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("de", 2, 2);
+    EXPECT_EQ(state.currentProfile()->name(), "Chromium-SurroundingText");
+    ic.sendKey(FcitxKey_l, fcitx::KeyState::Ctrl, false, &state);
+    ic.setSurrounding("", 0, 0);
+    ic.typeChar('d', &state);
+    ic.setSurrounding("d", 1, 1);
+    ic.typeChar('e', &state);
+    EXPECT_EQ(state.currentProfile()->name(), "address-bar");
+    ic.setSurrounding("deepseek.com", 2, 12);
+    EXPECT_TRUE(state.isAutofillCertain(ic.surroundingText()));
+    ic.typeChar('e', &state);
+    ASSERT_TRUE(state.isDeleting());
+    for (int i = 0; i < 3; ++i) ic.sendCleanBackspace(&state);
+    ic.setSurrounding("dê", 2, 2);
+    EXPECT_EQ(state.currentProfile()->name(), "address-bar");
+    EXPECT_FALSE(state.isAutofillCertain(ic.surroundingText()));
+    state.onDeactivate();
+    EXPECT_EQ(state.currentProfile()->name(), "Chromium-SurroundingText");
+    ic.sendKey(FcitxKey_d, fcitx::KeyState::Alt, false, &state);
+    EXPECT_EQ(state.currentProfile()->name(), "address-bar");
+    ic.setMultilineCapability(true);
+    EXPECT_NE(state.currentProfile()->name(), "address-bar");
+}
 
 TEST_F(RegressionCorpusTest, test_regression_address_bar_dd_to_d) {
     // address bar autocomplete highlight requires extra backspace and uinput routing
