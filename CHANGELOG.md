@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.10.3](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.3) - 2026-12-17
+
+### Bug fixes
+
+- Handle hidden Ardia completions during Telex replacements ([6b561b](https://github.com/versenilvis/ClakIME/commit/6b561b4ba261123290a61def265e88cca54191f3))
+
 ## [v0.10.2](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.2) - 2026-12-08
 
 ### Bug fixes
