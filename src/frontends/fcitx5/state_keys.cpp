@@ -17,6 +17,7 @@
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/utf8.h>
 #include <dlfcn.h>
+#include <functional>
 
 namespace clak {
 namespace ime {
@@ -135,8 +136,25 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     const bool ardia_placeholder = ardia_wayland && surr.isValid() &&
         surr.cursor() == surr.anchor() &&
         (surr.text().empty() || surr.text() == "\n" || surr.text() == "\n\n");
-    const bool ardia_direct = ardia_single_line && (!surr.isValid() || ardia_placeholder);
-    if (ardia_placeholder) has_surrounding = false;
+    // A valid snapshot can still belong to the page behind the palette.
+    // Require an unchanged caret AND text after a printable key, allowing
+    // time for the compositor to deliver normal asynchronous updates.
+    const bool ardia_word_key = ardia_wayland && profile_app_mode_ == 0 &&
+        ((sym >= 'a' && sym <= 'z') || (sym >= 'A' && sym <= 'Z') || (sym >= '0' && sym <= '9'));
+    const bool track_ardia = ardia_word_key && surr.isValid() && !ardia_placeholder &&
+        surr.cursor() == surr.anchor();
+    const size_t fingerprint = track_ardia ? std::hash<std::string>{}(surr.text()) : 0;
+    if (!track_ardia || ardia_snapshot_.cursor != surr.cursor() ||
+        ardia_snapshot_.fingerprint != fingerprint) {
+        ardia_snapshot_ = {};
+    }
+    const bool ardia_stale = track_ardia && ardia_snapshot_.since_us &&
+        now_us - ardia_snapshot_.since_us >= 60000;
+    const bool ardia_direct = ardia_single_line && (!surr.isValid() || ardia_placeholder || ardia_stale);
+    // The palette overlays the tab. Override a site's deletion policy only
+    // for this edit, so a live Messenger field keeps its normal profile.
+    const bool ardia_palette = ardia_word_key && ardia_direct;
+    if (ardia_direct) has_surrounding = false;
 
     if (sym == FcitxKey_BackSpace && has_surrounding && surr.isValid()) {
         if (surr.cursor() == 0 || surr.cursor() != surr.anchor()) {
@@ -307,7 +325,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         // physical BackSpace is held down on the Wayland seat during a BackSpace undo,
         // which collides with uinput KEY_BACKSPACE on the seat; forwardKey bypasses the seat merge
         deletion_mode = CLAK_DELETION_FORWARD_BS;
-    } else if (is_address_bar || has_autofill_selection || shouldUseUinput(use_surrounding, 0, surr)) {
+    } else if (ardia_palette || is_address_bar || has_autofill_selection || shouldUseUinput(use_surrounding, 0, surr)) {
         deletion_mode = CLAK_DELETION_UINPUT;
     } else if (use_surrounding) {
         deletion_mode = CLAK_DELETION_SURROUNDING;
@@ -405,7 +423,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     if (!fixed_override) {
         auto snap = toSnapshot(surr);
-        if (!ardia_placeholder && snap.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
+        if (!ardia_direct && snap.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
             uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(snap) ? 60u : 40u;
             pacing.post_delay_ms = std::max(pacing.post_delay_ms, settle_delay);
         } else if (de::isKdeSession()) {
@@ -417,8 +435,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     // A hidden inline completion absorbs the first Backspace. Replace it with
     // a space (or append one when there is no completion), then erase that
     // space and the old Telex suffix in the same tracked uinput batch.
-    const bool clear_completion = ardia_wayland && ardia_direct && deletion_mode == CLAK_DELETION_UINPUT &&
-        ((sym >= 'a' && sym <= 'z') || (sym >= 'A' && sym <= 'Z') || (sym >= '0' && sym <= '9'));
+    const bool clear_completion = ardia_palette && deletion_mode == CLAK_DELETION_UINPUT;
     if (clear_completion) {
         autofill_extra = 1;
         pre_delay = std::max(pre_delay, 8u);
@@ -429,7 +446,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     bool has_selection = has_surrounding && surr.isValid() && (surr.cursor() != surr.anchor());
     is_selection_deletion_ = recent_selection || has_selection;
     is_address_bar_fix_ = is_address_bar;
-    op_group_ = classifyGroup(app, site, is_address_bar, deletion_mode == CLAK_DELETION_UINPUT);
+    op_group_ = classifyGroup(app, site, is_address_bar || clear_completion, deletion_mode == CLAK_DELETION_UINPUT);
 
     uint64_t safety_timeout_us = (deletion_mode == CLAK_DELETION_FORWARD_BS)
                                      ? 20000ULL
@@ -469,6 +486,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
             utils::clakLog("[BROWSER] profile=" + op_group_ +
                            " flags=" + std::to_string(ic_->capabilityFlags().toInteger()) +
                            " valid=" + std::to_string(surr.isValid()) +
+                           " stale=" + std::to_string(ardia_stale) +
                            " placeholder=" + std::to_string(ardia_placeholder) +
                            " clear_completion=" + std::to_string(clear_completion) +
                            " selection=" + std::to_string(has_selection) +
@@ -490,6 +508,9 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     }
 
     if (cmds.count == 1 && cmds.commands[0].cmd_type == CLAK_CMD_FORWARD_KEY) {
+        if (track_ardia && !ardia_snapshot_.since_us) {
+            ardia_snapshot_ = {now_us, surr.cursor(), fingerprint};
+        }
         hotkey_handler_.clearAutofix();
         verifier_.clearPending();
         if (valid_surr) {

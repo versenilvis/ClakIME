@@ -44,6 +44,77 @@ protected:
     std::unique_ptr<ClakEngine> engine_;
 };
 
+TEST(SurroundingWindow, IntermittentTrailingLettersTriggerFallback) {
+    ime::SurroundingVerifier verifier;
+    verifier.setExpectation("đươ", 1, "ợ");
+    verifier.verify({"đượo", 4, 4, true});
+    EXPECT_FALSE(verifier.isRichTextEditor());
+    for (int i = 0; i < 6; ++i) {
+        verifier.setExpectation("d", 1, "đ");
+        verifier.verify({"d", 1, 1, true}); // In flight, not another sample.
+        ASSERT_TRUE(verifier.isPending());
+        verifier.verify({"đ", 1, 1, true});
+    }
+    EXPECT_EQ(verifier.mismatchCount(), 1);
+    verifier.setExpectation("đuo", 2, "ụo");
+    verifier.verify({"đụoo", 4, 4, true});
+    EXPECT_TRUE(verifier.isRichTextEditor());
+    EXPECT_FALSE(verifier.isDraftJsEditorDirect());
+}
+
+TEST(SurroundingWindow, ErrorsAndIgnoredDeletesAgeOut) {
+    ime::SurroundingVerifier verifier;
+    auto check = [&](const std::string& result) {
+        verifier.setExpectation("d", 1, "đ");
+        const size_t length = utils::utf8CharCount(result);
+        verifier.verify({result, length, length, true});
+    };
+    check("dđ");
+    check("đo");
+    for (int i = 0; i < 8; ++i) check("đ");
+    ASSERT_EQ(verifier.mismatchCount(), 0);
+    check("đo");
+    check("đ");
+    check("bad");
+    EXPECT_FALSE(verifier.isRichTextEditor());
+    check("đ");
+    check("bad");
+    EXPECT_TRUE(verifier.isRichTextEditor());
+    EXPECT_FALSE(verifier.isDraftJsEditorDirect());
+    verifier.reset(true);
+    EXPECT_EQ(verifier.mismatchCount(), 0);
+    EXPECT_FALSE(verifier.isRichTextEditor());
+}
+
+TEST_F(RegressionCorpusTest, ArdiaFrozenPageTextSwitchesToDirectTypingUntilCaretMoves) {
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("old page ", 9, 9);
+    EXPECT_FALSE(ic.typeChar('d', &state));
+    usleep(70000);
+    EXPECT_TRUE(ic.typeChar('e', &state));
+    EXPECT_TRUE(ic.typeChar('e', &state));
+    ASSERT_EQ(state.expectedBackspaces(), 3u);
+    EXPECT_TRUE(ic.deletions.empty());
+    for (int i = 0; i < 3; ++i) ic.sendCleanBackspace(&state);
+    ASSERT_FALSE(ic.commits.empty());
+    EXPECT_EQ(ic.commits.back(), "ê");
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+    ic.setSurrounding("dê", 2, 2);
+    ic.typeChar('e', &state);
+    EXPECT_FALSE(state.isDeleting());
+    ASSERT_EQ(ic.deletions.size(), 1u);
+    EXPECT_EQ(ic.commits.back(), "ee");
+    state.resetHard();
+    ic.setSurrounding("message ", 8, 8);
+    EXPECT_FALSE(ic.typeChar('d', &state));
+    usleep(70000);
+    ic.setSurrounding("message d", 9, 9);
+    EXPECT_FALSE(ic.typeChar('e', &state));
+}
+
 TEST_F(RegressionCorpusTest, ArdiaWaylandCommitsImmediatelyWithoutPreedit) {
     MockInputContext ic(instance_->inputContextManager(), "ardia");
     ic.setFrontend("wayland_v2");
@@ -97,6 +168,36 @@ TEST_F(RegressionCorpusTest, ArdiaWaylandCommitsImmediatelyWithoutPreedit) {
     ic.invalidateSurrounding();
     ic.setMultilineCapability(true);
     EXPECT_FALSE(ic.typeChar('a', &state));
+}
+
+TEST_F(RegressionCorpusTest, ArdiaPaletteOverMessengerKeepsChatOnSurroundingText) {
+    platform::setMockActiveWindow(platform::WindowInfo{"ardia", "messenger.com", 1234});
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit |
+                          fcitx::CapabilityFlag::FormattedPreedit | fcitx::CapabilityFlag::Preedit);
+    ime::ClakState state(engine_.get(), &ic);
+    ASSERT_EQ(state.currentProfile()->name(), "Meta-SurroundingText");
+    for (bool frozen : {false, true}) {
+        state.resetHard();
+        if (frozen) ic.setSurrounding("chat ", 5, 5);
+        else ic.invalidateSurrounding();
+        ic.typeString("de", &state);
+        if (frozen) usleep(70000);
+        ic.typeChar('e', &state);
+        ASSERT_EQ(state.expectedBackspaces(), 3u);
+        ASSERT_EQ(ic.commits.back(), " ");
+        for (int i = 0; i < 3; ++i) ic.sendCleanBackspace(&state);
+        EXPECT_EQ(ic.commits.back(), "ê");
+        EXPECT_TRUE(ic.deletions.empty());
+        EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+    }
+    // The real Messenger field reports a moving caret on the same input context.
+    ic.setSurrounding("dê", 2, 2);
+    ic.typeChar('e', &state);
+    EXPECT_EQ(ic.deletions.size(), 1u);
+    EXPECT_FALSE(state.isDeleting());
+    EXPECT_EQ(ic.commits.back(), "ee");
 }
 
 TEST_F(RegressionCorpusTest, ArdiaPaletteIgnoresDraftJsTabAndNewlinePlaceholder) {

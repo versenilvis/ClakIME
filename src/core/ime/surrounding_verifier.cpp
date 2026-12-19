@@ -10,8 +10,7 @@ namespace ime {
 void SurroundingVerifier::reset(bool hard_reset) {
     verify_.pending = false;
     if (hard_reset) {
-        mismatch_count_ = 0;
-        saw_delete_ignored_ = false;
+        clearMismatches();
         is_canvas_editor_ = false;
         is_rich_text_editor_ = false;
         is_draftjs_editor_ = false;
@@ -65,37 +64,34 @@ void SurroundingVerifier::setExpectation(const std::string& wordBefore, size_t d
 }
 
 void SurroundingVerifier::verify(const platform::SurroundingSnapshot& surr) {
-    if (!verify_.pending) return;
+    if (!verify_.pending || !surr.isValid() || surr.cursor != surr.anchor) return;
 
-    std::string actualWord = utils::extractWordBeforeCursor(surr.text, surr.cursor);
+    const std::string actual = utils::extractWordBeforeCursor(surr.text, surr.cursor);
+    const bool matched = actual == verify_.expectWord;
+    // The old snapshot can be returned repeatedly before Wayland delivers the edit.
+    if (!matched && actual == verify_.preWord) return;
 
-    if (actualWord == verify_.expectWord) {
-        verify_.pending = false;
-        mismatch_count_ = 0;
-        saw_delete_ignored_ = false;
-    } else if (actualWord == verify_.preWord) {
-        // asynchronous wayland roundtrip: client application has not yet processed
-        // the in-flight deleteSurroundingText/commitString; keep pending = true until editor catches up
-    } else {
-        verify_.pending = false;
-        bool delete_ignored = (!verify_.preWord.empty() &&
-                               !verify_.added.empty() &&
-                               actualWord.find(verify_.preWord) != std::string::npos &&
-                               actualWord.find(verify_.added) != std::string::npos &&
-                               actualWord.length() > verify_.preWord.length());
-        if (delete_ignored) {
-            saw_delete_ignored_ = true;
-        }
-        mismatch_count_++;
-        utils::clakLog("verifySurrounding mismatch #" + std::to_string(mismatch_count_) +
-                       ": expected='" + verify_.expectWord + "' actual='" + actualWord + "'");
-        if (mismatch_count_ >= config::kMismatchThreshold) {
-            is_rich_text_editor_ = true;
-            if (delete_ignored || saw_delete_ignored_) {
-                is_draftjs_editor_ = true;
-            }
-            utils::clakLog("verifySurrounding: auto-switched to uinput for this editor after 3 consecutive mismatches");
-        }
+    verify_.pending = false;
+    mismatches_ <<= 1;
+    trailing_extras_ <<= 1;
+    ignored_deletes_ <<= 1;
+    if (matched) return;
+
+    mismatches_.set(0);
+    ignored_deletes_[0] = !verify_.preWord.empty() && !verify_.added.empty() &&
+        actual.size() > verify_.preWord.size() &&
+        actual.find(verify_.preWord) != std::string::npos &&
+        actual.find(verify_.added) != std::string::npos;
+    trailing_extras_[0] = verify_.del > 0 && !verify_.expectWord.empty() &&
+        actual.compare(0, verify_.expectWord.size(), verify_.expectWord) == 0 &&
+        utils::utf8CharCount(actual.substr(verify_.expectWord.size())) == 1;
+
+    utils::clakLog("verifySurrounding mismatch: recent=" + std::to_string(mismatchCount()) +
+                   " trailing_extras=" + std::to_string(trailing_extras_.count()));
+    if (mismatchCount() >= config::kMismatchThreshold || trailing_extras_.count() >= 2) {
+        is_rich_text_editor_ = true;
+        if (ignored_deletes_.any()) is_draftjs_editor_ = true;
+        utils::clakLog("verifySurrounding: switched to uinput after repeated mismatches");
     }
 }
 

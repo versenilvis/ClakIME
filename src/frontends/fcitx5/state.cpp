@@ -70,6 +70,7 @@ void ClakState::flushCollisionStats() {
 
 void ClakState::onFocusChanged() {
     address_bar_hint_ = false;
+    ardia_snapshot_ = {};
     if (uinput_active_) {
         abortUinputDeletion(false);
     }
@@ -77,6 +78,7 @@ void ClakState::onFocusChanged() {
 
 void ClakState::onDeactivate() {
     address_bar_hint_ = false;
+    ardia_snapshot_ = {};
     flushCollisionStats();
     surr_cursor_underflow_count_ = 0;
     caret_tracker_.reset();
@@ -148,6 +150,7 @@ void ClakState::reset(bool force) {
                        " buf_len=" + std::to_string(bufferedKeysCount()) + ") app=" + app + " site='" + site + "'");
     }
     address_bar_hint_ = false;
+    ardia_snapshot_ = {};
     uncommitted_forward_count_ = 0;
     last_text_len_ = 0;
     if (safety_timer_) {
@@ -254,6 +257,11 @@ void ClakState::persistRuntimeQuirks(const std::string& app, const std::string& 
 apps::AppProfile* ClakState::currentProfile() {
     std::string app = appKey();
     std::string site = activeSite();
+    if (profile_ && (profile_app_ != app || profile_site_ != site)) {
+        ardia_snapshot_ = {};
+        verifier_.clearPending();
+        verifier_.clearMismatches();
+    }
     syncRuntimeQuirks(app, site);
     int app_mode = 0;
     if (engine_ && engine_->config()) {

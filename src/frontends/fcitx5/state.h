@@ -143,6 +143,11 @@ private:
   uint64_t last_uinput_finish_time_us_{0};
   uint64_t last_selection_time_us_{0};
   bool address_bar_hint_{false};
+  struct ArdiaSnapshot {
+    uint64_t since_us{0};
+    size_t cursor{0};
+    size_t fingerprint{0};
+  } ardia_snapshot_;
 
   RepeatHandler repeat_handler_;
   ModalHandler modal_handler_;

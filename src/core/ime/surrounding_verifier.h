@@ -2,6 +2,7 @@
 #define CLAK_IME_SURROUNDING_VERIFIER_H
 
 #include "platform/types.h"
+#include <bitset>
 #include <string>
 #include <cstddef>
 
@@ -28,8 +29,12 @@ public:
   void clearPending() { verify_.pending = false; }
   const std::string& preWord() const { return verify_.preWord; }
   const std::string& expectWord() const { return verify_.expectWord; }
-  int mismatchCount() const { return mismatch_count_; }
-  void clearMismatches() { mismatch_count_ = 0; }
+  int mismatchCount() const { return static_cast<int>(mismatches_.count()); }
+  void clearMismatches() {
+    mismatches_.reset();
+    trailing_extras_.reset();
+    ignored_deletes_.reset();
+  }
 
   bool isCanvasEditor() const { return is_canvas_editor_; }
   void setCanvasEditor(bool val) { is_canvas_editor_ = val; }
@@ -47,8 +52,11 @@ public:
 
 private:
   PendingVerify verify_;
-  int mismatch_count_{0};
-  bool saw_delete_ignored_{false};
+  // Only completed verifications advance the window. No typed text is retained.
+  static constexpr size_t kWindow = 8;
+  std::bitset<kWindow> mismatches_;
+  std::bitset<kWindow> trailing_extras_;
+  std::bitset<kWindow> ignored_deletes_;
   bool is_canvas_editor_{false};
   bool is_rich_text_editor_{false};
   bool is_draftjs_editor_{false};

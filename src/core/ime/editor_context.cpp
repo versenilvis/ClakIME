@@ -52,9 +52,7 @@ std::string EditorContextDetector::activeSite() {
     std::string new_site = config::extractDomain(win.win_class, win.win_title);
     if (!new_site.empty() && !cached_site_.empty() && new_site != cached_site_) {
         // clear rich text and draftjs editor flags when switching sites
-        verifier_.setDraftJsEditor(false);
-        verifier_.setRichTextEditor(false);
-        verifier_.setCanvasEditor(false);
+        verifier_.reset(/*hard_reset=*/true);
     }
     cached_site_ = new_site;
     return cached_site_;
