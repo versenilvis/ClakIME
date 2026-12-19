@@ -95,21 +95,27 @@ pub struct PerAppConfig {
 impl PerAppConfig {
     pub fn get_mode(&self, app_name: &str) -> i32 {
         let app_lower = app_name.to_lowercase();
-        for (k, v) in &self.rules {
-            let k_lower = k.to_lowercase();
-            if k_lower == app_lower || app_lower.contains(&k_lower) {
-                return match v.to_lowercase().as_str() {
-                    "uinput" => 1,
-                    "surrounding" | "surr" => 2,
-                    "off" | "disabled" | "exclude" => 3,
-                    _ => 0,
-                };
-            }
+        let matches_app = |pattern: &str| {
+            let pattern = pattern.trim();
+            !pattern.is_empty() && app_lower.contains(&pattern.to_lowercase())
+        };
+        // Prefer specific overrides over broad patterns. Break equal-length
+        // ties consistently, independent of HashMap iteration order.
+        if let Some((_, mode)) = self
+            .rules
+            .iter()
+            .filter(|(pattern, _)| matches_app(pattern))
+            .max_by_key(|(pattern, _)| (pattern.trim().chars().count(), *pattern))
+        {
+            return match mode.to_lowercase().as_str() {
+                "uinput" => 1,
+                "surrounding" | "surr" => 2,
+                "off" | "disabled" | "exclude" => 3,
+                _ => 0,
+            };
         }
-        for a in &self.excluded_apps {
-            if app_lower.contains(&a.to_lowercase()) {
-                return 3;
-            }
+        if self.excluded_apps.iter().any(|app| matches_app(app)) {
+            return 3;
         }
         0
     }
@@ -354,18 +360,25 @@ pub fn config_path() -> PathBuf {
 }
 
 impl ClakConfig {
+    pub fn try_load() -> std::io::Result<Self> {
+        let content = fs::read_to_string(config_path())?;
+        toml::from_str(&content)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+    }
+
     pub fn load() -> Self {
-        let path = config_path();
-        if path.exists() {
-            if let Ok(content) = fs::read_to_string(&path) {
-                if let Ok(cfg) = toml::from_str::<ClakConfig>(&content) {
-                    return cfg;
+        match Self::try_load() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                let cfg = Self::default();
+                // A partial edit or an unreadable file must never reset the
+                // user's settings or change the autostart profile.
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    let _ = cfg.save();
                 }
+                cfg
             }
         }
-        let default_cfg = ClakConfig::default();
-        let _ = default_cfg.save();
-        default_cfg
     }
 
     pub fn save(&self) -> Result<(), std::io::Error> {
@@ -502,6 +515,20 @@ excluded_apps = ["myterminal", "code"]
         assert_eq!(parsed.per_app.excluded_apps, vec!["myterminal", "code"]);
         assert_eq!(parsed.shortcuts.toggle_vietnamese, "ctrl_shift");
         assert_eq!(parsed.per_app.get_mode("myterminal"), 3);
+    }
+
+    #[test]
+    fn most_specific_app_rule_wins_and_empty_patterns_never_match() {
+        let mut apps = PerAppConfig::default();
+        apps.rules.insert("".into(), "off".into());
+        apps.rules.insert("code".into(), "uinput".into());
+        apps.rules
+            .insert("Code-Insiders".into(), "surrounding".into());
+        apps.excluded_apps.push(" ".into());
+        assert_eq!(apps.get_mode("code-insiders"), 2);
+        assert_eq!(apps.get_mode("org.Code-Insiders.desktop"), 2);
+        assert_eq!(apps.get_mode("VSCode"), 1);
+        assert_eq!(apps.get_mode("Other App"), 0);
     }
 
     #[test]

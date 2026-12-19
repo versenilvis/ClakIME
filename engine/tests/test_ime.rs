@@ -502,41 +502,16 @@ fn test_surrounding_vietnamese_word_progression() {
 
 fn simulate_typing(input: &str) -> String {
     let mut ctx = ClakContext::new(Method::Telex);
-    let mut doc = String::new();
-    for ch in input.chars() {
-        let key_str = ch.to_string();
-        let cur = doc.chars().count();
-        let action = ctx.process_key(ch as u32, &key_str, false, Some(&doc), cur, cur);
-        match action.action_type {
-            ACTION_FORWARD => {
-                doc.push(ch);
-            }
-            ACTION_COMMIT => {
-                let s = unsafe { CStr::from_ptr(action.commit_str).to_str().unwrap() };
-                doc.push_str(s);
-            }
-            ACTION_REPLACE
-            | ACTION_REPLACE_SURROUNDING
-            | ACTION_ADDRESS_BAR_FIX
-            | ACTION_AUTOCORRECT => {
-                let del = action.delete_count;
-                let s = unsafe { CStr::from_ptr(action.commit_str).to_str().unwrap() };
-                let mut doc_chars: Vec<char> = doc.chars().collect();
-                for _ in 0..del {
-                    doc_chars.pop();
-                }
-                doc = doc_chars.into_iter().collect();
-                doc.push_str(s);
-            }
-            _ => {}
-        }
-    }
-    doc
+    type_into_document(&mut ctx, input)
 }
 
 fn simulate_typing_autocorrect(input: &str) -> String {
     let mut ctx = ClakContext::new(Method::Telex);
     ctx.autocorrect = true;
+    type_into_document(&mut ctx, input)
+}
+
+fn type_into_document(ctx: &mut ClakContext, input: &str) -> String {
     let mut doc = String::new();
     for ch in input.chars() {
         let key_str = ch.to_string();
@@ -1538,4 +1513,99 @@ fn test_tab_only_regular_macro() {
     assert_eq!(tab.delete_count, 2);
     let commit = unsafe { std::ffi::CStr::from_ptr(tab.commit_str).to_str().unwrap() };
     assert_eq!(commit, "điện thoại");
+}
+
+#[test]
+fn free_marking_preserves_english_and_respects_word_breaks() {
+    for method in ["telex", "teip_vni"] {
+        for restore in [true, false] {
+            let mut cfg = ClakConfig::default();
+            cfg.general.method = method.into();
+            cfg.spelling.auto_restore_english = restore;
+            for enabled in [true, false] {
+                cfg.spelling.free_marking = enabled;
+                let mut ctx = ClakContext::new(Method::Telex);
+                ctx.apply_config(&cfg);
+                let input = "anar nhana aanr ";
+                let expected = if enabled {
+                    "ẩn nhân ẩn "
+                } else {
+                    "anar nhana ẩn "
+                };
+                assert_eq!(type_into_document(&mut ctx, input), expected);
+                for word in [
+                    "analysis",
+                    "anarchy",
+                    "anarchist",
+                    "onoff",
+                    "speedtest",
+                    "anatomy",
+                    "amazon",
+                    "deepseek",
+                    "messenger",
+                    "energy",
+                    "emergency",
+                ] {
+                    let text = format!("{word} ");
+                    assert_eq!(type_into_document(&mut ctx, &text), text, "{method}");
+                }
+                for prefix in ["ana", "emer", "ener", "enger"] {
+                    ctx.reset();
+                    assert_eq!(type_into_document(&mut ctx, prefix), prefix, "{method}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn vni_and_viqr_use_configured_shape_placement() {
+    let mut cfg = ClakConfig::default();
+    let mut ctx = ClakContext::new(Method::Vni);
+    for enabled in [true, false] {
+        cfg.spelling.free_marking = enabled;
+        cfg.general.method = "vni".into();
+        ctx.apply_config(&cfg);
+        let input = "9 1999 version9 d9 dan9 ban8 an63 a6n3 ";
+        let expected = if enabled {
+            "9 1999 version9 đ đan băn ẩn ẩn "
+        } else {
+            "9 1999 version9 đ dan9 ban8 an63 ẩn "
+        };
+        assert_eq!(type_into_document(&mut ctx, input), expected);
+
+        cfg.general.method = "viqr".into();
+        ctx.apply_config(&cfg);
+        assert_eq!(
+            type_into_document(&mut ctx, "an^? a^n? "),
+            if enabled { "ẩn ẩn " } else { "an^? ẩn " }
+        );
+        assert_eq!(
+            type_into_document(&mut ctx, "tie^'ng nu+o+'c hello. hello? "),
+            "tiếng nước hello. hello? "
+        );
+    }
+}
+
+#[test]
+fn editing_existing_accents_never_leaks_reconstructed_keys() {
+    for method in ["telex", "teip_vni", "vni", "viqr"] {
+        let mut cfg = ClakConfig::default();
+        cfg.general.method = method.into();
+        for (seed, next, extended) in [("cá", "n", "cán"), ("là", "m", "làm"), ("tổ", "n", "tổn")]
+        {
+            let mut ctx = ClakContext::new(Method::Telex);
+            ctx.apply_config(&cfg);
+            let cur = seed.chars().count();
+            let append =
+                ctx.process_key(next.as_bytes()[0] as u32, next, false, Some(seed), cur, cur);
+            assert_eq!(append.action_type, ACTION_FORWARD, "{method} {seed}");
+            assert_eq!(ctx.last_composed, extended);
+            // An invalid continuation must preserve the existing accents,
+            // not replace "cán" with synthetic keys such as "casn" or "ca1n".
+            let act = ctx.process_key(b'k' as u32, "k", false, Some(extended), cur + 1, cur + 1);
+            assert_eq!(act.action_type, ACTION_FORWARD, "{method} {extended}");
+            assert_eq!(act.delete_count, 0);
+        }
+    }
 }

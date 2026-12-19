@@ -74,7 +74,7 @@ Tập trung tại [engine/src/lib.rs](../engine/src/lib.rs).
 | `clak_core_free`             | `void`          | `engine: *mut ClakCore`                       | Giải phóng bộ nhớ của đối tượng máy biến đổi                                |
 | `clak_core_set_method`       | `void`          | `engine: *mut ClakCore, method: i32`          | Thay đổi phương pháp gõ (Telex, VNI, VIQR)                                  |
 | `clak_core_set_tone_style`   | `void`          | `engine: *mut ClakCore, modern: i32`          | Đặt chuẩn dấu thanh: kiểu mới (`1`) hoặc kiểu cũ (`0`)                      |
-| `clak_core_set_free_marking` | `void`          | `engine: *mut ClakCore, enabled: i32`         | Bật hoặc tắt tính năng đặt dấu tự do                                        |
+| `clak_core_set_free_marking` | `void`          | `engine: *mut ClakCore, enabled: i32`         | Cho phép gõ dấu phụ sau phụ âm cuối, độc lập với kiểu đặt dấu thanh          |
 | `clak_core_set_short_w`      | `void`          | `engine: *mut ClakCore, enabled: i32`         | Bật hoặc tắt gõ tắt `w` thành `ư`                                           |
 | `clak_core_set_auto_restore` | `void`          | `engine: *mut ClakCore, enabled: i32`         | Bật hoặc tắt tự động phục hồi từ tiếng Anh                                  |
 | `clak_core_set_dict`         | `void`          | `engine: *mut ClakCore, enabled: i32`         | Bật hoặc tắt kiểm tra từ điển tiếng Việt                                    |
@@ -83,6 +83,8 @@ Tập trung tại [engine/src/lib.rs](../engine/src/lib.rs).
 | `clak_core_dict_words`       | `*mut char`     | Không có                                      | Lấy toàn bộ danh sách từ điển nhúng (phân tách bởi dòng mới)                |
 | `clak_core_transform`        | `*mut char`     | `engine: *const ClakCore, input: *const char` | Biến đổi chuỗi thô thành từ tiếng Việt hoàn chỉnh                           |
 | `clak_core_is_valid`         | `i32`           | `s: *const char`                              | Kiểm tra chuỗi có tuân thủ cấu trúc phụ âm - nguyên âm tiếng Việt (`1`/`0`) |
+
+Mặc định `spelling.free_marking` bật. Với Telex và Telex + VNI, gõ `nhana` được `nhân`. Gõ `ana` vẫn giữ nguyên, thêm `r` mới thành `ẩn`. Khi tắt, hãy gõ `nhaan` và `aanr`. Các phím dấu thanh vẫn dùng được sau phụ âm cuối ở cả hai chế độ.
 
 ---
 

@@ -1548,3 +1548,39 @@ fn comprehensive_vietnamese() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn delayed_initial_roof_requires_a_tone_and_a_vietnamese_word() {
+    for convert in [t, tv] {
+        for (keys, expected) in [
+            ("anar", "ẩn"),
+            ("Anar", "Ẩn"),
+            ("anas", "ấn"),
+            ("amaf", "ầm"),
+            ("onor", "ổn"),
+            ("omos", "ốm"),
+            ("anra", "ẩn"),
+            ("anars", "ấn"),
+            ("anarz", "ân"),
+        ] {
+            assert_eq!(convert(keys), expected, "{keys}");
+        }
+        for word in [
+            "ana", "ama", "ene", "ono", "ava", "avatar", "avata", "anarchy", "analyst", "analysis",
+            "analyze", "amazon", "enemy", "anatomy",
+        ] {
+            assert_eq!(convert(word), word, "{word}");
+        }
+    }
+}
+
+#[test]
+fn unmatched_vni_digits_are_literal() {
+    for convert in [vt, tv] {
+        for word in ["9", "1999", "abc9", "d99"] {
+            assert_eq!(convert(word), if word == "d99" { "đ9" } else { word });
+        }
+        assert_eq!(convert("version9"), format!("{}9", convert("version")));
+        assert_eq!(convert("d9"), "đ");
+    }
+}

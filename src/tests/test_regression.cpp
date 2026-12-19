@@ -44,6 +44,21 @@ protected:
     std::unique_ptr<ClakEngine> engine_;
 };
 
+TEST_F(RegressionCorpusTest, DelayedRoofCommitsDirectlyAndRecoversEnglish) {
+    MockInputContext ic(instance_->inputContextManager(), "google-chrome");
+    ic.auto_update_surrounding = true;
+    ic.setSurrounding("", 0, 0);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.typeString("ana", &state);
+    EXPECT_EQ(ic.surroundingText().text(), "ana");
+    ic.typeChar('r', &state);
+    EXPECT_EQ(ic.surroundingText().text(), "ẩn");
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+    ic.typeString(" anarchy analysis", &state);
+    EXPECT_EQ(ic.surroundingText().text(), "ẩn anarchy analysis");
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+}
+
 TEST(SurroundingWindow, IntermittentTrailingLettersTriggerFallback) {
     ime::SurroundingVerifier verifier;
     verifier.setExpectation("đươ", 1, "ợ");
@@ -395,11 +410,16 @@ TEST_F(RegressionCorpusTest, test_regression_hyprland_stale_selection_during_ret
     ic.setUrlCapability(true);
     ime::ClakState state(engine_.get(), &ic);
 
-    // cursor and anchor inside "dựng" (length 6) should not trigger autofill
+    // A transient selection of the final character of "dựng" is ambiguous.
     ic.setSurrounding("dựng", 3, 4);
     EXPECT_FALSE(state.isAutofillCertain(ic.surroundingText()));
     ic.setSurrounding("dựng", 4, 3);
     EXPECT_FALSE(state.isAutofillCertain(ic.surroundingText()));
+
+    ic.setSurrounding("ẩn danh", 2, 7);
+    EXPECT_TRUE(state.isAutofillCertain(ic.surroundingText()));
+    ic.setSurrounding("ẩn danh", 7, 2);
+    EXPECT_TRUE(state.isAutofillCertain(ic.surroundingText()));
 
     // selection not extending to line end is not autocomplete
     ic.setSurrounding("google more", 2, 6);
@@ -1754,6 +1774,31 @@ TEST_F(RegressionCorpusTest, test_regression_multiline_ai_ghost_text_never_detec
     // multiline cursor at 0
     ic.setSurrounding("const a = 1;\nconst b = 2;", 12, 12);
     EXPECT_FALSE(state.isAutofillCertain(ic.surroundingText()));
+}
+
+TEST(SurroundingWindow, ExtractsUtf8WordsAndSelectionsByCharacter) {
+    const std::string line = "🙂 ẩn danh";
+    EXPECT_EQ(utils::extractWordBeforeCursor(line, 4), "ẩn");
+    EXPECT_EQ(utils::extractWordBeforeCursor(line, 100), "danh");
+    EXPECT_EQ(utils::extractSelection(line, 4, 2), "ẩn");
+    EXPECT_EQ(utils::extractSelection(line, 0, 1), "🙂");
+    EXPECT_EQ(utils::extractSelection(line, 5, 100), "danh");
+    EXPECT_TRUE(utils::extractSelection(line, 100, 101).empty());
+}
+
+TEST(SurroundingWindow, MessengerUsesCharacterOffsetsForVietnameseAndEmoji) {
+    const platform::SurroundingSnapshot first{"ẩn\n\n", 2, 2, true};
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(first));
+    EXPECT_TRUE(ime::SurroundingVerifier::isFirstWordOfMessage(first));
+    const platform::SurroundingSnapshot next{"đây là\n", 6, 6, true};
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(next));
+    EXPECT_FALSE(ime::SurroundingVerifier::isFirstWordOfMessage(next));
+    const platform::SurroundingSnapshot middle{"🙂 đây\n", 1, 1, true};
+    EXPECT_FALSE(ime::SurroundingVerifier::looksLikeMessengerComposer(middle));
+    EXPECT_TRUE(ime::SurroundingVerifier::isFirstWordOfMessage(middle));
+    const platform::SurroundingSnapshot emoji{"🙂 x\n", 3, 3, true};
+    EXPECT_TRUE(ime::SurroundingVerifier::looksLikeMessengerComposer(emoji));
+    EXPECT_FALSE(ime::SurroundingVerifier::isFirstWordOfMessage(emoji));
 }
 
 TEST_F(RegressionCorpusTest, test_regression_messenger_composer_shape_and_settle_pacing) {

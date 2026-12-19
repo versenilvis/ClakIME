@@ -22,6 +22,8 @@ pub struct ClakContext {
     commit_buf: CString,
     delete_buf: CString,
     pub raw_buffer: String,
+    // Keys reconstructed from existing accents are never safe to commit literally.
+    reconstructed: bool,
     pub last_composed: String,
     prev_composed: String,
     stale_surr: Option<(String, usize)>,
@@ -66,6 +68,7 @@ impl ClakContext {
             commit_buf: CString::default(),
             delete_buf: CString::default(),
             raw_buffer: String::new(),
+            reconstructed: false,
             last_composed: String::new(),
             prev_composed: String::new(),
             stale_surr: None,
@@ -113,6 +116,7 @@ impl ClakContext {
         };
         self.engine.set_method(m);
         self.engine.set_modern(cfg.spelling.modern_tone);
+        self.engine.set_free_marking(cfg.spelling.free_marking);
         self.engine.set_auto_restore(cfg.spelling.auto_restore);
         self.engine
             .set_auto_restore_english(cfg.spelling.auto_restore_english);
@@ -148,6 +152,7 @@ impl ClakContext {
 
     pub fn reset(&mut self) {
         self.raw_buffer.clear();
+        self.reconstructed = false;
         self.last_composed.clear();
         self.prev_composed.clear();
         self.typed_over_selection = false;
@@ -262,7 +267,19 @@ impl ClakContext {
         }
 
         let key_ch = key_str.chars().next().unwrap_or('\0');
-        let act = if is_word_break(key_ch as u32) {
+        // VIQR uses punctuation for marks. Keep punctuation as a boundary
+        // whenever the active word cannot accept it (e.g. "hello.").
+        let viqr_mark = self.engine.method() == Method::Viqr
+            && is_modifier_for_method(Method::Viqr, key_ch)
+            && !self.raw_buffer.is_empty()
+            && !self.in_identifier
+            && {
+                let mut raw = self.raw_buffer.clone();
+                raw.push(key_ch);
+                let marked = self.engine.transform(&raw);
+                !marked.ends_with(key_ch) && marked != self.last_composed
+            };
+        let act = if is_word_break(key_ch as u32) && !viqr_mark {
             self.handle_word_break(key_sym, key_str, key_ch, surrounding_text, cursor)
         } else {
             self.handle_printable(key_str, key_ch, surrounding_text, cursor, anchor)
@@ -424,6 +441,7 @@ impl ClakContext {
             }
             if !popped_raw {
                 self.raw_buffer = decompose_to_raw(&remaining, self.engine.method());
+                self.reconstructed = self.raw_buffer != remaining;
             }
             self.last_composed = remaining;
             if let Some(text) = surrounding_text {
@@ -538,6 +556,7 @@ impl ClakContext {
         }
 
         if self.engine.auto_restore()
+            && !self.reconstructed
             && !self.last_composed.is_empty()
             && self.last_composed != self.raw_buffer
             && (crate::spelling::is_incomplete_stop_coda(&self.last_composed)
@@ -572,7 +591,12 @@ impl ClakContext {
         surrounding_text: Option<&str>,
         cursor: usize,
     ) -> ImeAction {
-        let cur_raw = self.raw_buffer.clone();
+        // Do not learn or resume synthetic keys across a word boundary.
+        let cur_raw = if self.reconstructed {
+            String::new()
+        } else {
+            self.raw_buffer.clone()
+        };
         let cur_com = if !self.last_composed.is_empty() {
             self.last_composed.clone()
         } else {
@@ -650,6 +674,7 @@ impl ClakContext {
 
         // priority 1: autocorrect scrambled telex words at word break (telex only)
         if self.autocorrect
+            && !self.reconstructed
             && self.engine.method() == Method::Telex
             && !self.raw_buffer.is_empty()
             && (self.last_composed == self.raw_buffer
@@ -688,6 +713,7 @@ impl ClakContext {
 
         // priority 2: auto-restore incomplete stop coda words
         if self.engine.auto_restore()
+            && !self.reconstructed
             && !self.last_composed.is_empty()
             && self.last_composed != self.raw_buffer
             && (crate::spelling::is_incomplete_stop_coda(&self.last_composed)
@@ -824,9 +850,9 @@ impl ClakContext {
                 && is_single_line
                 && sel_start == eff_cursor
                 && sel_end == char_count;
-            let old_word_preview = extract_word_immediate(before_cur);
+            let old_word = extract_word_immediate(before_cur);
             let is_seed_key = is_modifier_for_method(self.engine.method(), key_ch)
-                || (!old_word_preview.is_ascii() && key_ch.is_alphabetic());
+                || (!old_word.is_ascii() && key_ch.is_alphabetic());
             if !is_stale
                 && (!has_autocomplete || can_seed_autocomplete)
                 && (eff_cursor == eff_anchor || can_seed_autocomplete)
@@ -834,29 +860,12 @@ impl ClakContext {
                 && cur_byte > 0
                 && is_seed_key
                 && !right_is_ident_sep
+                && !old_word.is_empty()
+                && old_word.chars().all(char::is_alphabetic)
             {
-                let old_word = extract_word_immediate(before_cur);
-                if !old_word.is_empty() && old_word.chars().all(|c| c.is_alphabetic()) {
-                    let seeded_raw = decompose_to_raw(old_word, self.engine.method());
-                    let mut test_buf = seeded_raw.clone();
-                    test_buf.push_str(key_str);
-                    let transformed = self.engine.transform(&test_buf);
-                    let (del, added) = compare_and_split(old_word, &transformed);
-                    let degrades_to_raw = old_word != seeded_raw && transformed == test_buf;
-                    let emits_corrupt_seq = del.chars().count() > 0
-                        && (added.contains("ootj")
-                            || added.contains("moot")
-                            || added.contains("otoj"));
-                    let old_was_accented = !old_word.is_ascii();
-                    let destroys_accent = old_was_accented
-                        && del.chars().count() > 0
-                        && (!crate::spelling::is_valid_cvc(&transformed)
-                            || transformed == test_buf);
-                    if !degrades_to_raw && !emits_corrupt_seq && !destroys_accent {
-                        self.raw_buffer = seeded_raw;
-                        self.last_composed = old_word.to_string();
-                    }
-                }
+                self.raw_buffer = decompose_to_raw(old_word, self.engine.method());
+                self.reconstructed = self.raw_buffer != old_word;
+                self.last_composed = old_word.to_owned();
             }
         } else {
             self.stale_surr = None;
@@ -931,17 +940,19 @@ impl ClakContext {
         }
 
         self.raw_buffer.push_str(key_str_to_use);
-        let new_word = self.engine.transform(&self.raw_buffer);
-        let (deleted_part, added_part) = compare_and_split(&self.last_composed, &new_word);
-
-        if added_part.contains("ootj")
-            || added_part.contains("moot")
-            || added_part.contains("otoj")
-            || added_part.contains("motoj")
+        let mut new_word = self.engine.transform(&self.raw_buffer);
+        // A later key can invalidate a valid edit (cá → cán → cánk). Start
+        // fresh with that key instead of writing reconstructed keys like "casnk".
+        if self.reconstructed
+            && (new_word == self.raw_buffer
+                || (!new_word.starts_with(&self.last_composed)
+                    && !crate::spelling::is_valid_cvc(&new_word)))
         {
             self.reset();
-            return self.forward();
+            self.raw_buffer.push_str(key_str_to_use);
+            new_word = self.engine.transform(&self.raw_buffer);
         }
+        let (deleted_part, added_part) = compare_and_split(&self.last_composed, &new_word);
 
         if deleted_part.is_empty() && added_part == key_str {
             self.prev_composed = std::mem::replace(&mut self.last_composed, new_word);

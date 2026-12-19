@@ -34,12 +34,14 @@ export component MainWindow inherits Window {
     in-out property <int> selected_tab: 0;
     in-out property <bool> has_changes: false;
     in-out property <bool> saved_toast: false;
+    in-out property <bool> save_failed: false;
     in-out property <string> app_version: "v0.1.0";
 
     // kieu go
     in-out property <int> method_index: 0;
     in-out property <int> charset_index: 0;
     in-out property <bool> short_w: false;
+    in-out property <bool> free_marking: true;
     in-out property <bool> bracket_brackets: false;
     in-out property <int> startup_mode_index: 0;
 
@@ -352,6 +354,7 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1;
                     is-wide: root.is-wide;
                     short_w <=> root.short_w;
+                    free_marking <=> root.free_marking;
                     bracket_brackets <=> root.bracket_brackets;
                     double_space_period <=> root.double_space_period;
                     auto_capitalize <=> root.auto_capitalize;
@@ -494,7 +497,7 @@ export component MainWindow inherits Window {
                         }
                         if !root.saved_toast && root.has_changes: StatusIndicator {
                             is-wide: root.is-wide;
-                            text: "Có thay đổi chưa lưu";
+                            text: root.save_failed ? "Không lưu được cấu hình" : "Có thay đổi chưa lưu";
                             dot-color: Theme.warning;
                             weight: 500;
                         }

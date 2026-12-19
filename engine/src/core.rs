@@ -31,6 +31,7 @@ pub fn bases() -> &'static Vec<String> {
 pub struct ClakCore {
     method: Method,
     modern: bool,
+    free_marking: bool,
     short_w: bool,
     auto_restore: bool,
     auto_restore_english: bool,
@@ -86,6 +87,7 @@ impl ClakCore {
         ClakCore {
             method,
             modern: true,
+            free_marking: true,
             short_w: false,
             auto_restore: false,
             auto_restore_english: false,
@@ -107,6 +109,9 @@ impl ClakCore {
     }
     pub fn modern(&self) -> bool {
         self.modern
+    }
+    pub fn set_free_marking(&mut self, enabled: bool) {
+        self.free_marking = enabled;
     }
     pub fn set_short_w(&mut self, v: bool) {
         self.short_w = v;
@@ -197,25 +202,21 @@ impl ClakCore {
 
     pub fn transform(&self, input: &str) -> String {
         let composed = match self.method {
-            Method::Telex => engine::convert_telex_with_options(
+            Method::Telex | Method::TeipVni => engine::convert_telex_impl(
                 input,
+                self.method,
                 self.modern,
                 self.short_w,
                 self.allow_foreign_consonants,
+                self.free_marking,
             ),
-            Method::Vni => engine::convert_vni_with_options(
+            Method::Vni => engine::convert_vni_impl(
                 input,
                 self.modern,
-                self.short_w,
                 self.allow_foreign_consonants,
+                self.free_marking,
             ),
-            Method::TeipVni => engine::convert_teip_vni_with_options(
-                input,
-                self.modern,
-                self.short_w,
-                self.allow_foreign_consonants,
-            ),
-            Method::Viqr => engine::convert_viqr(input),
+            Method::Viqr => engine::convert_viqr_impl(input, self.free_marking),
         };
         let is_en = crate::english_dict::is_english(input);
         let is_foreign_initial =
@@ -439,14 +440,9 @@ pub(crate) fn should_auto_restore(
 
     let all_ascii = composed.is_ascii();
 
-    if (!all_ascii || swallowed_char || is_en) && !known_vn && !has_vn_markers(input) {
-        return true;
-    }
-
-    false
+    !all_ascii || swallowed_char || is_en
 }
 
-#[allow(dead_code)]
 pub(crate) fn has_consecutive_modifiers(input: &str) -> bool {
     let lower = input.to_ascii_lowercase();
     lower.contains("ss")

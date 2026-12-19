@@ -173,7 +173,7 @@ pub fn is_modifier_for_method(method: Method, key_ch: char) -> bool {
         Method::Telex => telex,
         Method::Vni => lower.is_ascii_digit(),
         Method::TeipVni => telex || lower.is_ascii_digit(),
-        Method::Viqr => false,
+        Method::Viqr => matches!(lower, '^' | '(' | '+' | '\'' | '`' | '?' | '~' | '.'),
     }
 }
 
@@ -223,7 +223,12 @@ pub fn decompose_to_vni(word: &str) -> String {
 pub fn decompose_to_raw(word: &str, method: Method) -> String {
     match method {
         Method::Vni | Method::TeipVni => decompose_to_vni(word),
-        _ => decompose_to_telex(word),
+        Method::Viqr => String::from_utf8(crate::charset::encode(
+            word,
+            crate::charset::VietCharset::VIQR,
+        ))
+        .expect("VIQR encoding preserves UTF-8"),
+        Method::Telex => decompose_to_telex(word),
     }
 }
 
@@ -262,18 +267,11 @@ pub fn to_base_ascii(s: &str) -> String {
 }
 
 pub fn compare_and_split(a: &str, b: &str) -> (String, String) {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-
-    let mut prefix_len = 0;
-    while prefix_len < a_chars.len()
-        && prefix_len < b_chars.len()
-        && a_chars[prefix_len] == b_chars[prefix_len]
-    {
-        prefix_len += 1;
-    }
-
-    let deleted: String = a_chars[prefix_len..].iter().collect();
-    let added: String = b_chars[prefix_len..].iter().collect();
-    (deleted, added)
+    let prefix_bytes: usize = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(left, right)| left == right)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    (a[prefix_bytes..].to_owned(), b[prefix_bytes..].to_owned())
 }

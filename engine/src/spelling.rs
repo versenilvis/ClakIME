@@ -1,5 +1,14 @@
 //! Vietnamese CVC (Consonant-Vowel-Consonant) spelling validation.
 
+// validates candidate word against cvc rules and vietnamese dictionary
+pub(crate) fn is_valid_vietnamese_word(candidate: &str) -> bool {
+    if !is_valid_cvc(candidate) {
+        return false;
+    }
+    let lower = candidate.to_lowercase();
+    crate::dict().binary_search(&lower.as_str()).is_ok()
+}
+
 // Static token: (chars, length)
 type Token = ([char; 4], u8);
 

@@ -25,11 +25,9 @@ bool SurroundingVerifier::looksLikeMessengerComposer(const platform::Surrounding
     if (!s.isValid()) return false;
     const std::string& t = s.text;
     if (t == "\n") return true;
-    if (s.cursor <= t.size()) {
-        std::string after = t.substr(s.cursor);
-        if (after == "\n\n" || after == "\n") return true;
-    }
-    return false;
+    if (t.empty() || t.back() != '\n') return false;
+    const size_t cursor = utils::utf8ByteOffset(t, s.cursor);
+    return t.size() - cursor == 1 || (t.size() - cursor == 2 && t[cursor] == '\n');
 }
 
 bool SurroundingVerifier::looksLikeFacebookComposer(const platform::SurroundingSnapshot& s) {
@@ -41,11 +39,8 @@ bool SurroundingVerifier::looksLikeFacebookComposer(const platform::SurroundingS
 bool SurroundingVerifier::isFirstWordOfMessage(const platform::SurroundingSnapshot& s) {
     if (!s.isValid() || s.cursor == 0) return true;
     const std::string& t = s.text;
-    size_t limit = std::min(s.cursor, t.size());
-    for (size_t i = 0; i < limit; ++i) {
-        if (t[i] == ' ' || t[i] == '\n') return false;
-    }
-    return true;
+    const size_t firstBreak = t.find_first_of(" \t\n");
+    return firstBreak == std::string::npos || firstBreak >= utils::utf8ByteOffset(t, s.cursor);
 }
 
 void SurroundingVerifier::setExpectation(const std::string& wordBefore, size_t delChars, const std::string& added) {

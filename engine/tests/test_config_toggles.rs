@@ -240,3 +240,50 @@ fn test_toggle_allow_foreign_consonants() {
     assert_eq!(acts_on.last().unwrap().0, ACTION_REPLACE);
     assert_eq!(acts_on.last().unwrap().2, "ẻ");
 }
+
+#[test]
+fn free_marking_applies_before_a_word_break_and_reloads() {
+    for method in ["telex", "teip_vni"] {
+        let mut cfg = ClakConfig::default();
+        cfg.general.method = method.into();
+        cfg.spelling.autocorrect = false;
+        let mut ctx = ClakContext::new(Method::Telex);
+        for enabled in [true, false, true] {
+            cfg.spelling.free_marking = enabled;
+            ctx.apply_config(&cfg);
+            ctx.reset();
+            type_text(&mut ctx, "ana");
+            assert_eq!(ctx.last_composed, "ana");
+            type_text(&mut ctx, "r");
+            assert_eq!(ctx.last_composed, if enabled { "ẩn" } else { "anar" });
+            ctx.reset();
+            type_text(&mut ctx, "nhana");
+            assert_eq!(ctx.last_composed, if enabled { "nhân" } else { "nhana" });
+            ctx.reset();
+            type_text(&mut ctx, "aanr");
+            assert_eq!(ctx.last_composed, "ẩn");
+        }
+    }
+}
+
+#[test]
+fn free_marking_ffi_is_independent_of_tone_style() {
+    use clak_engine::{clak_core_set_free_marking, ClakCore};
+    let mut engine = ClakCore::new(Method::Telex);
+    for modern in [false, true] {
+        engine.set_modern(modern);
+        for enabled in [true, false] {
+            unsafe { clak_core_set_free_marking(&mut engine, i32::from(enabled)) };
+            assert_eq!(engine.transform("hoas"), if modern { "hoá" } else { "hóa" });
+            assert_eq!(
+                engine.transform("nhana"),
+                if enabled { "nhân" } else { "nhana" }
+            );
+            assert_eq!(
+                engine.transform("banw"),
+                if enabled { "băn" } else { "banw" }
+            );
+            assert_eq!(engine.transform("dad"), if enabled { "đa" } else { "dad" });
+        }
+    }
+}

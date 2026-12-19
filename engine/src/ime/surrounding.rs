@@ -83,37 +83,12 @@ pub fn matches_last_composed_or_prefix(
                 && (before_cur_clean.ends_with(raw_buffer)
                     || before_cur_trimmed.ends_with(raw_buffer))));
 
-    if !matched && !last_composed.is_empty() && !word.is_empty() {
-        for i in (1..last_composed.len()).rev() {
-            if let Some(prefix) = last_composed.get(..i) {
-                if word == prefix {
-                    matched = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    if !matched && !prev_composed.is_empty() && !word.is_empty() {
-        for i in (1..prev_composed.len()).rev() {
-            if let Some(prefix) = prev_composed.get(..i) {
-                if word == prefix {
-                    matched = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    if !matched && !raw_buffer.is_empty() && !word.is_empty() {
-        for i in (1..raw_buffer.len()).rev() {
-            if let Some(prefix) = raw_buffer.get(..i) {
-                if word == prefix {
-                    matched = true;
-                    break;
-                }
-            }
-        }
+    // A stale snapshot may still contain only a prefix of a recent word.
+    // Compare directly instead of slicing once per byte (including UTF-8 continuations).
+    if !matched && !word.is_empty() {
+        matched = [last_composed, prev_composed, raw_buffer]
+            .iter()
+            .any(|candidate| candidate.len() > word.len() && candidate.starts_with(word));
     }
 
     if !matched && !raw_buffer.is_empty() && !word.is_empty() {
@@ -137,8 +112,8 @@ pub fn matches_last_composed_or_prefix(
                 let word_base = to_base_ascii(word);
                 let composed_base = to_base_ascii(last_composed);
                 if !word_base.is_empty()
-                    && (composed_base == word_base
-                        || composed_base.starts_with(&word_base)
+                    && !composed_base.is_empty()
+                    && (composed_base.starts_with(&word_base)
                         || word_base.starts_with(&composed_base))
                 {
                     matched = true;

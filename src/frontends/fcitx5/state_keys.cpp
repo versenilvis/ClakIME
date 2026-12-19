@@ -63,9 +63,10 @@ bool ClakState::isAutofillCertain(const fcitx::SurroundingText& surr) {
     if (cursor != anchor) {
         unsigned int sel_start = std::min(anchor, cursor);
         unsigned int sel_end = std::max(anchor, cursor);
-        if (sel_end == text.length() && sel_start > 0) {
-            return true;
-        }
+        if (sel_start == 0 || sel_end != utils::utf8CharCount(text)) return false;
+        // A single selected character after retoning a Vietnamese word can
+        // be a stale compositor selection. Avoid an extra Backspace there.
+        return sel_end - sel_start > 1 || sel_end == text.size();
     }
 
     return false;

@@ -4426,3 +4426,16 @@ pub fn is_english(word: &str) -> bool {
     let lower = word.to_lowercase();
     common_english_words().contains(lower.as_str())
 }
+
+// Delay ambiguous four-key compositions while typing common English words
+// (e.g. "ener" in "energy"). Index once instead of scanning on each key.
+pub(crate) fn is_english_prefix4(input: &str) -> bool {
+    static PREFIXES: OnceLock<HashSet<&str>> = OnceLock::new();
+    let prefixes = PREFIXES.get_or_init(|| {
+        common_english_words()
+            .iter()
+            .filter_map(|word| word.get(..4))
+            .collect()
+    });
+    prefixes.contains(input.to_ascii_lowercase().as_str())
+}

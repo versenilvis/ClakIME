@@ -57,7 +57,7 @@ pub unsafe extern "C" fn clak_core_set_tone_style(e: *mut ClakCore, v: i32) {
 pub unsafe extern "C" fn clak_core_set_free_marking(e: *mut ClakCore, v: i32) {
     if !e.is_null() {
         unsafe {
-            (*e).set_modern(v != 0);
+            (*e).set_free_marking(v != 0);
         }
     }
 }

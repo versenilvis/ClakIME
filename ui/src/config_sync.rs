@@ -8,7 +8,22 @@ pub fn save_config(
     window: &MainWindow,
     app_rules_model: &Rc<VecModel<AppRuleData>>,
     macros_model: &Rc<VecModel<MacroItemData>>,
-) {
+) -> bool {
+    let result = write_config(window, app_rules_model, macros_model);
+    window.set_save_failed(result.is_err());
+    if let Err(err) = result {
+        window.set_saved_toast(false);
+        eprintln!("Không lưu được cấu hình Clak ({err})");
+        return false;
+    }
+    true
+}
+
+fn write_config(
+    window: &MainWindow,
+    app_rules_model: &Rc<VecModel<AppRuleData>>,
+    macros_model: &Rc<VecModel<MacroItemData>>,
+) -> std::io::Result<()> {
     let method_str = match window.get_method_index() {
         1 => "vni",
         2 => "viqr",
@@ -54,14 +69,21 @@ pub fn save_config(
         }
     }
 
-    let mut cfg_to_save = ClakConfig::default();
+    // Preserve settings without GUI controls, including surrounding-text
+    // lag and window limits. Do not overwrite a malformed config.
+    let mut cfg_to_save = match ClakConfig::try_load() {
+        Ok(cfg) => cfg,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ClakConfig::default(),
+        Err(err) => return Err(err),
+    };
     cfg_to_save.general.method = method_str.to_string();
     cfg_to_save.general.charset = charset_str.to_string();
     cfg_to_save.general.startup_mode = startup_str.to_string();
     cfg_to_save.general.short_w = window.get_short_w();
     cfg_to_save.general.bracket_brackets = window.get_bracket_brackets();
 
-    cfg_to_save.spelling.enabled = window.get_auto_restore();
+    cfg_to_save.spelling.enabled = window.get_spelling_enabled();
+    cfg_to_save.spelling.free_marking = window.get_free_marking();
     cfg_to_save.spelling.auto_restore = window.get_auto_restore();
     cfg_to_save.spelling.auto_restore_english = window.get_auto_restore_english();
     cfg_to_save.spelling.allow_foreign_consonants = window.get_allow_foreign_consonants();
@@ -78,6 +100,8 @@ pub fn save_config(
     cfg_to_save.shortcuts.switch_method = switch_sc_str.to_string();
 
     cfg_to_save.per_app.remember_state = window.get_remember_app_state();
+    // Legacy exclusions were imported as editable "off" rules.
+    cfg_to_save.per_app.excluded_apps.clear();
     cfg_to_save.per_app.rules = saved_rules;
 
     cfg_to_save.advanced.autostart = window.get_autostart_system();
@@ -103,5 +127,5 @@ pub fn save_config(
     cfg_to_save.update.auto_update = window.get_auto_update_enabled();
     cfg_to_save.update.poll_index = window.get_update_poll_index();
 
-    let _ = cfg_to_save.save();
+    cfg_to_save.save()
 }

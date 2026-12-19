@@ -8,6 +8,7 @@ export component TabTyping inherits VerticalLayout {
     in-out property <bool> double_space_period: false;
     in-out property <bool> auto_capitalize: false;
     in-out property <bool> short_w: false;
+    in-out property <bool> free_marking: true;
     in-out property <bool> bracket_brackets: false;
     in-out property <bool> macros_enabled: true;
     in-out property <[MacroItemData]> macro_items: [];
@@ -25,6 +26,14 @@ export component TabTyping inherits VerticalLayout {
     SectionHeader {
         title: "TỰ ĐỘNG";
         is-wide: root.is-wide;
+    }
+
+    SettingItem {
+        title: "Đặt dấu tự do";
+        subtitle: "Cho phép gõ dấu sau phụ âm cuối, như nhana → nhân và anar → ẩn";
+        is-wide: root.is-wide;
+        checked <=> root.free_marking;
+        toggled => { root.changed(); }
     }
 
     SettingItem {

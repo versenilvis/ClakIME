@@ -125,7 +125,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     main_window.set_short_w(cfg.general.short_w);
     main_window.set_bracket_brackets(cfg.general.bracket_brackets);
 
-    main_window.set_spelling_enabled(cfg.spelling.auto_restore);
+    main_window.set_spelling_enabled(cfg.spelling.enabled);
+    main_window.set_free_marking(cfg.spelling.free_marking);
     main_window.set_auto_restore(cfg.spelling.auto_restore);
     main_window.set_auto_restore_english(cfg.spelling.auto_restore_english);
     main_window.set_allow_foreign_consonants(cfg.spelling.allow_foreign_consonants);
@@ -434,8 +435,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = win_ok.upgrade() else {
             return;
         };
-        if window.get_has_changes() {
-            save_config(&window, &apps_ok, &macros_ok);
+        if window.get_has_changes() && !save_config(&window, &apps_ok, &macros_ok) {
+            return;
         }
         let _ = slint::quit_event_loop();
     });
@@ -447,7 +448,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = win_apply.upgrade() else {
             return;
         };
-        save_config(&window, &apps_apply, &macros_apply);
+        if !save_config(&window, &apps_apply, &macros_apply) {
+            return;
+        }
         window.set_has_changes(false);
         window.set_saved_toast(true);
         let win_toast = win_apply.clone();
@@ -469,8 +472,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = win_esc.upgrade() else {
             return;
         };
-        if window.get_has_changes() {
-            save_config(&window, &apps_esc, &macros_esc);
+        if window.get_has_changes() && !save_config(&window, &apps_esc, &macros_esc) {
+            return;
         }
         let _ = slint::quit_event_loop();
     });
@@ -511,7 +514,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.set_startup_mode_index(0);
         window.set_short_w(default_cfg.general.short_w);
         window.set_bracket_brackets(default_cfg.general.bracket_brackets);
-        window.set_spelling_enabled(default_cfg.spelling.auto_restore);
+        window.set_spelling_enabled(default_cfg.spelling.enabled);
+        window.set_free_marking(default_cfg.spelling.free_marking);
         window.set_auto_restore(default_cfg.spelling.auto_restore);
         window.set_auto_restore_english(default_cfg.spelling.auto_restore_english);
         window.set_allow_foreign_consonants(default_cfg.spelling.allow_foreign_consonants);

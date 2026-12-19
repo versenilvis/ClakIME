@@ -1,4 +1,4 @@
-use crate::{engine, spelling};
+use crate::{engine, spelling::is_valid_vietnamese_word};
 
 pub use crate::english_dict::is_english;
 
@@ -177,15 +177,6 @@ fn matches_initial_consonant(raw_lower: &str, ic_len: usize, candidate: &str) ->
     }
 }
 
-// validates candidate word against cvc rules and vietnamese dictionary
-fn is_valid_vietnamese_word(candidate: &str) -> bool {
-    if !spelling::is_valid_cvc(candidate) {
-        return false;
-    }
-    let lower = candidate.to_lowercase();
-    crate::dict().binary_search(&lower.as_str()).is_ok()
-}
-
 /// Attempts to autocorrect a scrambled or mis-typed Telex word into a valid Vietnamese word.
 /// Returns `Some(corrected_word)` if and only if a SINGLE unambiguous match is found.
 pub fn try_autocorrect_telex(raw: &str, modern: bool, short_w: bool) -> Option<String> {
@@ -321,7 +312,7 @@ pub fn try_autocorrect_telex(raw: &str, modern: bool, short_w: bool) -> Option<S
 
     // if raw itself already converts to an english word, skip
     let direct_conv = engine::convert_telex(&lower, modern, short_w);
-    if is_english(&direct_conv) || is_english(&lower) {
+    if is_english(&direct_conv) {
         return None;
     }
 
