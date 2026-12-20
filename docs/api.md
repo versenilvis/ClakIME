@@ -84,7 +84,7 @@ Tập trung tại [engine/src/lib.rs](../engine/src/lib.rs).
 | `clak_core_transform`        | `*mut char`     | `engine: *const ClakCore, input: *const char` | Biến đổi chuỗi thô thành từ tiếng Việt hoàn chỉnh                           |
 | `clak_core_is_valid`         | `i32`           | `s: *const char`                              | Kiểm tra chuỗi có tuân thủ cấu trúc phụ âm - nguyên âm tiếng Việt (`1`/`0`) |
 
-Mặc định `spelling.free_marking` bật. Với Telex và Telex + VNI, gõ `nhana` được `nhân`. Gõ `ana` vẫn giữ nguyên, thêm `r` mới thành `ẩn`. Khi tắt, hãy gõ `nhaan` và `aanr`. Các phím dấu thanh vẫn dùng được sau phụ âm cuối ở cả hai chế độ.
+Mặc định `spelling.free_marking` bật. Với Telex và Telex + VNI, gõ `nhana` được `nhân`. Gõ `ama` ra `âm` ngay. Gõ tiếp `z` sẽ khôi phục `amaz` để viết `amazon`. Gõ `ana` được `ân`, thêm `r` thành `ẩn`. Khi tắt, hãy gõ `nhaan`, `aam` và `aanr`. Các phím dấu thanh vẫn dùng được sau phụ âm cuối ở cả hai chế độ.
 
 ---
 

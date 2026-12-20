@@ -419,41 +419,47 @@ pub fn convert_telex_auto_restore_with_options(
     }
 }
 
-// A bare "ana" is ambiguous (analysis, anatomy). Only accept a delayed
-// circumflex on an initial vowel when the next two keys supply both the
-// shape and tone, and the result is a Vietnamese dictionary word.
-fn toned_initial_roof(input: &str, hybrid: bool) -> Option<[Letter; 2]> {
-    // Only cross a single final consonant. Longer English fragments such
-    // as "enger" (messenger) also happen to form dictionary syllables.
-    let &[first, coda, a, b, ..] = input.as_bytes() else {
+// Re-evaluate the whole raw word on each key. A bare delayed roof is valid
+// for âm/ân, êm/ên and ôm/ôn, but the z in "amaz" must see the original "ama".
+fn delayed_initial_roof(input: &str, hybrid: bool) -> Option<([Letter; 2], &str)> {
+    let &[first, coda, a, ..] = input.as_bytes() else {
         return None;
     };
     let vowel = first.to_ascii_lowercase();
-    if !matches!(vowel, b'a' | b'e' | b'o')
-        || !matches!(coda.to_ascii_lowercase(), b'c' | b'm' | b'n' | b'p' | b't')
-    {
+    if !matches!(vowel, b'a' | b'e' | b'o') {
         return None;
     }
-    let tone_key = if a.to_ascii_lowercase() == vowel {
-        b as char
-    } else if b.to_ascii_lowercase() == vowel {
-        a as char
+    let (tone, rest) = if input.len() == 3 {
+        if a.to_ascii_lowercase() != vowel || !matches!(coda.to_ascii_lowercase(), b'm' | b'n') {
+            return None;
+        }
+        (0, "")
     } else {
-        return None;
+        let b = input.as_bytes()[3];
+        let tone_key = if a.to_ascii_lowercase() == vowel {
+            b as char
+        } else if b.to_ascii_lowercase() == vowel {
+            a as char
+        } else {
+            return None;
+        };
+        let tone =
+            telex_tone(tone_key).or_else(|| if hybrid { vni_tone(tone_key) } else { None })?;
+        // Allow subsequent tone edits, but release English continuations.
+        let rest = input.get(4..)?;
+        if !matches!(coda.to_ascii_lowercase(), b'c' | b'm' | b'n' | b'p' | b't')
+            || !rest.chars().all(|c| {
+                c.eq_ignore_ascii_case(&'z')
+                    || telex_tone(c).is_some()
+                    || (hybrid && matches!(c, '0'..='5'))
+            })
+            || (!rest.is_empty() && crate::has_consecutive_modifiers(input))
+            || crate::english_dict::is_english_prefix4(&input[..4])
+        {
+            return None;
+        }
+        (tone, rest)
     };
-    let tone = telex_tone(tone_key).or_else(|| if hybrid { vni_tone(tone_key) } else { None })?;
-    // Continue through the normal tone handler for edits such as "anars"
-    // and "anarz". A letter continuing a word such as "anarchy" cancels it.
-    let rest = input.get(4..)?;
-    if !rest.chars().all(|c| {
-        c.eq_ignore_ascii_case(&'z')
-            || telex_tone(c).is_some()
-            || (hybrid && matches!(c, '0'..='5'))
-    }) || (!rest.is_empty() && crate::has_consecutive_modifiers(input))
-        || crate::english_dict::is_english_prefix4(&input[..4])
-    {
-        return None;
-    }
     let mut initial = Letter::new(first as char, first.is_ascii_uppercase());
     initial.variant = 1;
     initial.tone = tone;
@@ -461,7 +467,7 @@ fn toned_initial_roof(input: &str, hybrid: bool) -> Option<[Letter; 2]> {
         initial,
         Letter::new(coda as char, coda.is_ascii_uppercase()),
     ];
-    crate::spelling::is_valid_vietnamese_word(&emit(&pair)).then_some(pair)
+    crate::spelling::is_valid_vietnamese_word(&emit(&pair)).then_some((pair, rest))
 }
 
 // TeipVni accepts the same letter modifiers as Telex plus VNI digits.
@@ -477,9 +483,9 @@ pub(crate) fn convert_telex_impl(
     let mut ls: Vec<Letter> = Vec::with_capacity(input.len());
     let mut remaining = input;
     if free_marking {
-        if let Some(pair) = toned_initial_roof(input, hybrid) {
+        if let Some((pair, rest)) = delayed_initial_roof(input, hybrid) {
             ls.extend(pair);
-            remaining = &input[4..];
+            remaining = rest;
         }
     }
     let mut reverted = false;

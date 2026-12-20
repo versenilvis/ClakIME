@@ -1541,6 +1541,10 @@ fn free_marking_preserves_english_and_respects_word_breaks() {
                     "speedtest",
                     "anatomy",
                     "amazon",
+                    "Amazon",
+                    "amazing",
+                    "amateur",
+                    "enemy",
                     "deepseek",
                     "messenger",
                     "energy",
@@ -1549,7 +1553,7 @@ fn free_marking_preserves_english_and_respects_word_breaks() {
                     let text = format!("{word} ");
                     assert_eq!(type_into_document(&mut ctx, &text), text, "{method}");
                 }
-                for prefix in ["ana", "emer", "ener", "enger"] {
+                for prefix in ["amaz", "anal", "emer", "ener", "enger"] {
                     ctx.reset();
                     assert_eq!(type_into_document(&mut ctx, prefix), prefix, "{method}");
                 }
@@ -1607,5 +1611,23 @@ fn editing_existing_accents_never_leaks_reconstructed_keys() {
             assert_eq!(act.action_type, ACTION_FORWARD, "{method} {extended}");
             assert_eq!(act.delete_count, 0);
         }
+    }
+}
+
+#[test]
+fn free_marking_restores_english_mid_sentence_without_autocorrect() {
+    for method in ["telex", "teip_vni"] {
+        let mut cfg = ClakConfig::default();
+        cfg.general.method = method.into();
+        cfg.spelling.autocorrect = false;
+        let mut ctx = ClakContext::new(Method::Telex);
+        ctx.apply_config(&cfg);
+        assert_eq!(
+            type_into_document(
+                &mut ctx,
+                "aam ama amazon ana analysis eme emergency omo ono amar Ama "
+            ),
+            "âm âm amazon ân analysis êm emergency ôm ôn ẩm Âm "
+        );
     }
 }

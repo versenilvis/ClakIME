@@ -252,15 +252,20 @@ fn free_marking_applies_before_a_word_break_and_reloads() {
             cfg.spelling.free_marking = enabled;
             ctx.apply_config(&cfg);
             ctx.reset();
-            type_text(&mut ctx, "ana");
-            assert_eq!(ctx.last_composed, "ana");
+            ctx.clear_recent_line();
+            type_text(&mut ctx, "ama");
+            assert_eq!(ctx.last_composed, if enabled { "âm" } else { "ama" });
+            type_text(&mut ctx, "z");
+            assert_eq!(ctx.last_composed, "amaz");
+            type_text(&mut ctx, "on");
+            assert_eq!(ctx.last_composed, "amazon");
+            type_text(&mut ctx, " ana");
+            assert_eq!(ctx.last_composed, if enabled { "ân" } else { "ana" });
             type_text(&mut ctx, "r");
             assert_eq!(ctx.last_composed, if enabled { "ẩn" } else { "anar" });
-            ctx.reset();
-            type_text(&mut ctx, "nhana");
+            type_text(&mut ctx, " nhana");
             assert_eq!(ctx.last_composed, if enabled { "nhân" } else { "nhana" });
-            ctx.reset();
-            type_text(&mut ctx, "aanr");
+            type_text(&mut ctx, " aanr");
             assert_eq!(ctx.last_composed, "ẩn");
         }
     }

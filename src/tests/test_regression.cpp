@@ -49,13 +49,18 @@ TEST_F(RegressionCorpusTest, DelayedRoofCommitsDirectlyAndRecoversEnglish) {
     ic.auto_update_surrounding = true;
     ic.setSurrounding("", 0, 0);
     ime::ClakState state(engine_.get(), &ic);
-    ic.typeString("ana", &state);
-    EXPECT_EQ(ic.surroundingText().text(), "ana");
+    ic.typeString("ama", &state);
+    EXPECT_EQ(ic.surroundingText().text(), "âm");
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+    ic.typeChar('z', &state);
+    EXPECT_EQ(ic.surroundingText().text(), "amaz");
+    ic.typeString("on ama ana", &state);
+    EXPECT_EQ(ic.surroundingText().text(), "amazon âm ân");
     ic.typeChar('r', &state);
-    EXPECT_EQ(ic.surroundingText().text(), "ẩn");
+    EXPECT_EQ(ic.surroundingText().text(), "amazon âm ẩn");
     EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
     ic.typeString(" anarchy analysis", &state);
-    EXPECT_EQ(ic.surroundingText().text(), "ẩn anarchy analysis");
+    EXPECT_EQ(ic.surroundingText().text(), "amazon âm ẩn anarchy analysis");
     EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
 }
 

@@ -1550,9 +1550,17 @@ fn comprehensive_vietnamese() {
 }
 
 #[test]
-fn delayed_initial_roof_requires_a_tone_and_a_vietnamese_word() {
+fn delayed_initial_roof_accepts_dictionary_words_and_releases_english() {
     for convert in [t, tv] {
         for (keys, expected) in [
+            ("ama", "âm"),
+            ("Ama", "Âm"),
+            ("AMA", "ÂM"),
+            ("ana", "ân"),
+            ("eme", "êm"),
+            ("ene", "ên"),
+            ("omo", "ôm"),
+            ("ono", "ôn"),
             ("anar", "ẩn"),
             ("Anar", "Ẩn"),
             ("anas", "ấn"),
@@ -1566,8 +1574,8 @@ fn delayed_initial_roof_requires_a_tone_and_a_vietnamese_word() {
             assert_eq!(convert(keys), expected, "{keys}");
         }
         for word in [
-            "ana", "ama", "ene", "ono", "ava", "avatar", "avata", "anarchy", "analyst", "analysis",
-            "analyze", "amazon", "enemy", "anatomy",
+            "amaz", "amazing", "amateur", "anal", "enem", "emer", "ener", "ava", "avatar", "avata",
+            "anarchy", "analyst", "analysis", "analyze", "amazon", "enemy", "anatomy",
         ] {
             assert_eq!(convert(word), word, "{word}");
         }
