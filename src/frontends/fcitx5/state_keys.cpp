@@ -424,7 +424,10 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     if (!fixed_override) {
         auto snap = toSnapshot(surr);
-        if (!ardia_direct && snap.isValid() && ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
+        // Codex also ends its editor with newlines. Keep its adaptive delay
+        // instead of imposing the Messenger 40/60 ms minimum on every edit.
+        if (!ardia_direct && app != "codex-desktop" &&
+            ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
             uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(snap) ? 60u : 40u;
             pacing.post_delay_ms = std::max(pacing.post_delay_ms, settle_delay);
         } else if (de::isKdeSession()) {

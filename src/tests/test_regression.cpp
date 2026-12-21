@@ -1806,6 +1806,36 @@ TEST(SurroundingWindow, MessengerUsesCharacterOffsetsForVietnameseAndEmoji) {
     EXPECT_FALSE(ime::SurroundingVerifier::isFirstWordOfMessage(emoji));
 }
 
+TEST_F(RegressionCorpusTest, CodexTrailingNewlinesDoNotOverrideAdaptiveDelay) {
+    auto delayFor = [&](const std::string& app, const std::string& title, const std::string& text) {
+        platform::setMockActiveWindow(platform::WindowInfo{app, title, 1234});
+        MockInputContext ic(instance_->inputContextManager(), app);
+        ic.setSurroundingEnabled(false); // Exercise uinput with a cached snapshot.
+        ime::ClakState state(engine_.get(), &ic);
+        uint32_t delay = 0;
+        uinput::UinputTool::instance().setMockHandler([&](size_t, uint32_t post, uint32_t, uint32_t) {
+            delay = post;
+            return true;
+        });
+        ic.typeChar('a', &state);
+        const auto cursor = utils::utf8CharCount(text.substr(0, text.find('\n')));
+        ic.setSurrounding(text, cursor, cursor);
+        ic.typeChar('a', &state);
+        EXPECT_TRUE(state.isDeleting());
+        uinput::UinputTool::instance().clearMockHandler();
+        return delay;
+    };
+
+    const auto first = delayFor("codex-desktop", "ChatGPT", "a\n");
+    const auto later = delayFor("codex-desktop", "Codex", "đang a\n\n");
+    EXPECT_LT(first, 40u);
+    EXPECT_LT(later, 40u);
+    EXPECT_EQ(first, later);
+    // An unidentified browser chat still needs the conservative fallback.
+    EXPECT_EQ(delayFor("google-chrome", "", "a\n"), 60u);
+    EXPECT_EQ(delayFor("google-chrome", "", "đang a\n\n"), 40u);
+}
+
 TEST_F(RegressionCorpusTest, test_regression_messenger_composer_shape_and_settle_pacing) {
     // messenger composer shape detection by \n\n or \n placeholder
     MockInputContext ic(instance_->inputContextManager(), "google-chrome");
