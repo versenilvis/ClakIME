@@ -237,9 +237,6 @@ void ClakState::syncRuntimeQuirks(const std::string& app, const std::string& sit
     if (cached.is_draftjs) {
         verifier_.setDraftJsEditor(true);
     }
-    if (cached.is_canvas) {
-        verifier_.setCanvasEditor(true);
-    }
 }
 
 void ClakState::persistRuntimeQuirks(const std::string& app, const std::string& site) {
@@ -248,8 +245,7 @@ void ClakState::persistRuntimeQuirks(const std::string& app, const std::string& 
     }
     RuntimeAppQuirks q{
         verifier_.isRichTextEditor(),
-        verifier_.isDraftJsEditorDirect(),
-        verifier_.isCanvasEditor()
+        verifier_.isDraftJsEditorDirect()
     };
     engine_->updateAppQuirks(app, site, q);
 }

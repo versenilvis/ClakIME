@@ -35,7 +35,6 @@ FCITX_CONFIGURATION(
 struct RuntimeAppQuirks {
     bool is_rich_text{false};
     bool is_draftjs{false};
-    bool is_canvas{false};
 };
 
 class ClakEngine : public fcitx::InputMethodEngineV2 {

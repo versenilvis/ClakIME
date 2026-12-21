@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <fstream>
 #include <mutex>
+#include <string_view>
 #include <sys/stat.h>
 #include <unordered_map>
 #include <vector>
@@ -35,12 +36,22 @@ bool dirExists(const std::string& path) {
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static bool hasAppToken(std::string_view app, std::string_view token) {
+    auto boundary = [](unsigned char c) { return !std::isalnum(c); };
+    for (auto pos = app.find(token); pos != std::string_view::npos; pos = app.find(token, pos + 1)) {
+        const auto end = pos + token.size();
+        if ((pos == 0 || boundary(app[pos - 1])) && (end == app.size() || boundary(app[end])))
+            return true;
+    }
+    return false;
+}
+
 bool isKnownGecko(const std::string& lower_app) {
     static const std::vector<std::string> gecko = {
-        "firefox", "zen", "librewolf", "floorp", "waterfox", "firefox-esr"
+        "firefox", "zen", "librewolf", "floorp", "waterfox", "zenbrowser"
     };
     for (const auto& g : gecko) {
-        if (lower_app.find(g) != std::string::npos) return true;
+        if (hasAppToken(lower_app, g)) return true;
     }
     return false;
 }
@@ -49,10 +60,10 @@ bool isKnownChromium(const std::string& lower_app) {
     if (lower_app == "ardia") return true;
     static const std::vector<std::string> chromium = {
         "chromium", "chrome", "google-chrome", "brave", "helium", "thorium",
-        "vivaldi", "opera", "microsoft-edge", "edge", "cavalry", "electron"
+        "vivaldi", "opera", "microsoft-edge", "edge", "msedge", "cavalry"
     };
     for (const auto& c : chromium) {
-        if (lower_app.find(c) != std::string::npos) return true;
+        if (hasAppToken(lower_app, c)) return true;
     }
     return false;
 }
@@ -60,7 +71,7 @@ bool isKnownChromium(const std::string& lower_app) {
 bool isKnownOtherBrowser(const std::string& lower_app) {
     static const std::vector<std::string> others = { "qutebrowser" };
     for (const auto& b : others) {
-        if (lower_app.find(b) != std::string::npos) return true;
+        if (hasAppToken(lower_app, b)) return true;
     }
     return false;
 }
@@ -138,39 +149,6 @@ const std::unordered_map<std::string, BrowserFamily>& getDesktopBrowsers() {
     return desktop_map;
 }
 
-BrowserFamily detectFromProc(const std::string& lower_app) {
-    DIR* proc_dir = opendir("/proc");
-    if (!proc_dir) return BrowserFamily::None;
-    struct dirent* ent;
-    BrowserFamily found = BrowserFamily::None;
-    while ((ent = readdir(proc_dir)) != nullptr) {
-        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
-        std::string base = std::string("/proc/") + ent->d_name;
-        std::ifstream cmd_in(base + "/cmdline", std::ios::binary);
-        if (!cmd_in) continue;
-        std::string cmdline((std::istreambuf_iterator<char>(cmd_in)), std::istreambuf_iterator<char>());
-        if (cmdline.empty()) continue;
-        for (char& c : cmdline) {
-            if (c == '\0') c = ' ';
-        }
-        std::string lower_cmd = toLowerAscii(cmdline);
-        if (lower_cmd.find(lower_app) == std::string::npos) continue;
-        if (lower_cmd.find("/chrome") != std::string::npos ||
-            lower_cmd.find("chromium") != std::string::npos ||
-            lower_cmd.find("--type=renderer") != std::string::npos) {
-            found = BrowserFamily::Chromium;
-            break;
-        }
-        if (lower_cmd.find("firefox") != std::string::npos ||
-            lower_cmd.find("libxul") != std::string::npos) {
-            found = BrowserFamily::Gecko;
-            break;
-        }
-    }
-    closedir(proc_dir);
-    return found;
-}
-
 BrowserFamily detectBrowserFamily(const std::string& app) {
     if (app.empty()) return BrowserFamily::None;
     std::string lower_app = toLowerAscii(app);
@@ -205,9 +183,8 @@ BrowserFamily detectBrowserFamily(const std::string& app) {
             detected = it->second;
         }
     }
-    if (detected == BrowserFamily::None) {
-        detected = detectFromProc(lower_app);
-    }
+    // Electron apps also spawn Chromium renderers. Process arguments cannot
+    // establish that the focused application is a web browser.
 
     std::lock_guard<std::mutex> lock(cache_mu);
     cache[lower_app] = detected;
@@ -285,104 +262,10 @@ std::string detectRunningBrowserApp() {
     return found;
 }
 
-static std::string extractSessionDomain(const std::string& app) {
-    const char* home = getenv("HOME");
-    if (!home) return "";
-
-    std::vector<std::string> session_dirs;
-    if (app == "helium") {
-        session_dirs.push_back(std::string(home) + "/.config/net.imput.helium/Default/Sessions");
-    } else if (app == "google-chrome" || app == "chrome") {
-        session_dirs.push_back(std::string(home) + "/.config/google-chrome/Default/Sessions");
-    } else if (app == "chromium") {
-        session_dirs.push_back(std::string(home) + "/.config/chromium/Default/Sessions");
-    } else if (app == "brave") {
-        session_dirs.push_back(std::string(home) + "/.config/BraveSoftware/Brave-Browser/Default/Sessions");
-    } else {
-        if (!app.empty()) {
-            session_dirs.push_back(std::string(home) + "/.config/" + app + "/Default/Sessions");
-        }
-        session_dirs.push_back(std::string(home) + "/.config/net.imput.helium/Default/Sessions");
-        session_dirs.push_back(std::string(home) + "/.config/google-chrome/Default/Sessions");
-        session_dirs.push_back(std::string(home) + "/.config/chromium/Default/Sessions");
-    }
-
-    std::string newest_file;
-    time_t newest_mtime = 0;
-
-    for (const auto& sdir : session_dirs) {
-        DIR* d = opendir(sdir.c_str());
-        if (!d) continue;
-        struct dirent* ent;
-        while ((ent = readdir(d)) != nullptr) {
-            if (strncmp(ent->d_name, "Session_", 8) == 0) {
-                std::string full_path = sdir + "/" + ent->d_name;
-                struct stat st{};
-                if (stat(full_path.c_str(), &st) == 0 && st.st_mtime > newest_mtime) {
-                    newest_mtime = st.st_mtime;
-                    newest_file = full_path;
-                }
-            }
-        }
-        closedir(d);
-    }
-
-    if (newest_file.empty()) return "";
-
-    FILE* f = fopen(newest_file.c_str(), "rb");
-    if (!f) return "";
-
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return "";
-    }
-    long size = ftell(f);
-    long read_len = std::min(4096L, size);
-    if (read_len <= 0 || fseek(f, size - read_len, SEEK_SET) != 0) {
-        fclose(f);
-        return "";
-    }
-
-    std::vector<char> buf(read_len + 1, 0);
-    size_t n = fread(buf.data(), 1, read_len, f);
-    fclose(f);
-    buf[n] = '\0';
-
-    std::string chunk(buf.data(), n);
-    size_t pos_https = chunk.rfind("https://");
-    size_t pos_http = chunk.rfind("http://");
-    size_t pos = std::string::npos;
-    if (pos_https != std::string::npos && pos_http != std::string::npos) {
-        pos = std::max(pos_https, pos_http);
-    } else if (pos_https != std::string::npos) {
-        pos = pos_https;
-    } else {
-        pos = pos_http;
-    }
-
-    if (pos == std::string::npos) return "";
-
-    size_t start = (chunk.substr(pos, 8) == "https://") ? pos + 8 : pos + 7;
-    size_t end = chunk.find_first_of("/ :?#\x00\r\n\t", start);
-    std::string host = (end == std::string::npos) ? chunk.substr(start) : chunk.substr(start, end - start);
-    if (host.rfind("www.", 0) == 0) host = host.substr(4);
-    return host;
-}
-
 std::string extractDomain(const std::string& app, const std::string& title) {
-    std::string lower_app = app;
-    for (char& c : lower_app) c = tolower(c);
-    if (!isBrowserApp(lower_app)) {
-        return app.empty() ? "unknown" : app;
-    }
-
-    if (title.empty()) {
-        std::string session_domain = extractSessionDomain(lower_app);
-        if (!session_domain.empty()) {
-            return session_domain;
-        }
-        return app;
-    }
+    const auto lower_app = toLowerAscii(app);
+    // Session files contain unrelated tabs and cannot identify the focused editor.
+    if (!isBrowserApp(lower_app) || title.empty()) return app.empty() ? "unknown" : app;
 
     std::string clean_title = title;
     static const std::vector<std::string> browser_suffixes = {
@@ -410,113 +293,99 @@ std::string extractDomain(const std::string& app, const std::string& title) {
         }
     }
 
-    size_t http_pos = clean_title.find("://");
-    if (http_pos != std::string::npos) {
-        size_t start = http_pos + 3;
-        size_t end = clean_title.find_first_of("/ :?#", start);
-        std::string host = (end == std::string::npos) ? clean_title.substr(start) : clean_title.substr(start, end - start);
-        if (host.rfind("www.", 0) == 0) host = host.substr(4);
-        if (!host.empty()) return host;
+    const auto lower = toLowerAscii(clean_title);
+    std::string_view label(lower);
+    // A notification count is not part of the product name.
+    if (label.size() > 3 && label.front() == '(') {
+        const auto end = label.find_first_not_of("0123456789", 1);
+        if (end != std::string_view::npos && end > 1 && label.substr(end, 2) == ") ")
+            label.remove_prefix(end + 2);
     }
 
-    static const std::vector<std::string> tlds = {
-        ".com", ".ai", ".org", ".net", ".vn", ".io", ".dev", ".app", ".so",
-        ".me", ".edu", ".gov", ".co", ".tv", ".xyz", ".cc", ".to", ".info"
+    // A URL supplies its own host. Never match a domain inside its path or query.
+    const auto scheme = label.find("://");
+    const bool url = scheme != std::string_view::npos &&
+                     scheme < label.find_first_of("/?# ") && label.find(' ') == std::string_view::npos;
+    auto host = url ? label.substr(scheme + 3) : label;
+    host = host.substr(0, host.find_first_of("/?# "));
+    const auto at = host.rfind('@');
+    if (url && at != std::string_view::npos) host.remove_prefix(at + 1);
+    if (host.find(':') != std::string_view::npos && host.front() != '[')
+        host = host.substr(0, host.find(':'));
+    if (!host.empty() && host.back() == '.') host.remove_suffix(1);
+    if (host.substr(0, 4) == "www.") host.remove_prefix(4);
+    if (url) return host.empty() ? app : std::string(host);
+    if (label.find(' ') == std::string_view::npos && host.find('.') != std::string_view::npos)
+        return std::string(host);
+
+    // Prefer the product suffix over a topic such as "Messenger - Google Search".
+    static const std::unordered_map<std::string_view, std::string> products = {
+        {"x", "x.com"},
+        {"twitter", "x.com"},
+        {"messenger", "messenger.com"},
+        {"facebook", "facebook.com"},
+        {"instagram", "instagram.com"},
+        {"threads", "threads.net"},
+        {"whatsapp", "web.whatsapp.com"},
+        {"claude", "claude.ai"},
+        {"chatgpt", "chatgpt.com"},
+        {"openai", "chatgpt.com"},
+        {"gemini", "gemini.google.com"},
+        {"perplexity", "perplexity.ai"},
+        {"deepseek", "chat.deepseek.com"},
+        {"copilot", "copilot.microsoft.com"},
+        {"grok", "grok.com"},
+        {"youtube", "youtube.com"},
+        {"google docs", "docs.google.com"},
+        {"google tài liệu", "docs.google.com"},
+        {"tài liệu không có tiêu đề", "docs.google.com"},
+        {"google sheets", "sheets.google.com"},
+        {"google trang tính", "sheets.google.com"},
+        {"bảng tính không có tiêu đề", "sheets.google.com"},
+        {"google slides", "slides.google.com"},
+        {"google trang trình bày", "slides.google.com"},
+        {"bản trình bày không có tiêu đề", "slides.google.com"},
+        {"google drive", "drive.google.com"},
+        {"gmail", "mail.google.com"},
+        {"google search", "google.com"},
+        {"google", "google.com"},
+        {"github", "github.com"},
+        {"gitlab", "gitlab.com"},
+        {"stackoverflow", "stackoverflow.com"},
+        {"stack overflow", "stackoverflow.com"},
+        {"hacker news", "news.ycombinator.com"},
+        {"leetcode", "leetcode.com"},
+        {"vercel", "vercel.com"},
+        {"supabase", "supabase.com"},
+        {"monkeytype", "monkeytype.com"},
+        {"discord", "discord.com"},
+        {"telegram", "web.telegram.org"},
+        {"zalo", "chat.zalo.me"},
+        {"slack", "slack.com"},
+        {"notion", "notion.so"},
+        {"figma", "figma.com"},
+        {"reddit", "reddit.com"},
+        {"linkedin", "linkedin.com"},
+        {"tiktok", "tiktok.com"},
+        {"twitch", "twitch.tv"},
+        {"wikipedia", "wikipedia.org"},
+        {"medium", "medium.com"},
+        {"substack", "substack.com"},
     };
-    for (const auto& tld : tlds) {
-        size_t pos = clean_title.find(tld);
-        if (pos != std::string::npos) {
-            size_t start = pos;
-            while (start > 0 && (isalnum(clean_title[start - 1]) || clean_title[start - 1] == '.' || clean_title[start - 1] == '-')) {
-                start--;
-            }
-            size_t end = pos + tld.size();
-            std::string domain = clean_title.substr(start, end - start);
-            if (domain.rfind("www.", 0) == 0) domain = domain.substr(4);
-            if (!domain.empty() && domain != tld) return domain;
-        }
+    std::string_view first = label, last = label;
+    for (std::string_view sep : {" - ", " | ", " / ", " — "}) {
+        const auto start = label.find(sep);
+        if (start == std::string_view::npos) continue;
+        if (start < first.size()) first = label.substr(0, start);
+        const auto suffix = label.substr(label.rfind(sep) + sep.size());
+        if (suffix.size() < last.size()) last = suffix;
+    }
+    if (auto it = products.find(last); it != products.end()) return it->second;
+    if (first != "x") {
+        if (auto it = products.find(first); it != products.end()) return it->second;
     }
 
-    std::string lower = clean_title;
-    for (char& c : lower) c = tolower(c);
-
-    // social and chat
-    if (lower.find(" / x") != std::string::npos ||
-        lower.find("on x:") != std::string::npos ||
-        lower.find("on x：") != std::string::npos ||
-        lower == "x" ||
-        lower.find("twitter") != std::string::npos ||
-        lower.find("tweet") != std::string::npos) {
-        return "x.com";
-    }
-    if (lower.find("messenger") != std::string::npos) return "messenger.com";
-    if (lower.find("facebook") != std::string::npos) return "facebook.com";
-    if (lower.find("instagram") != std::string::npos) return "instagram.com";
-    if (lower.find("threads") != std::string::npos) return "threads.net";
-    if (lower.find("whatsapp") != std::string::npos) return "web.whatsapp.com";
-
-    // ai assistants
-    if (lower.find("claude") != std::string::npos) return "claude.ai";
-    if (lower.find("chatgpt") != std::string::npos || lower.find("openai") != std::string::npos) return "chatgpt.com";
-    if (lower.find("gemini") != std::string::npos) return "gemini.google.com";
-    if (lower.find("perplexity") != std::string::npos) return "perplexity.ai";
-    if (lower.find("deepseek") != std::string::npos) return "chat.deepseek.com";
-    if (lower.find("copilot") != std::string::npos) return "copilot.microsoft.com";
-    if (lower.find("grok") != std::string::npos) return "grok.com";
-
-    // google and video
-    if (lower.find("youtube") != std::string::npos) return "youtube.com";
-    if (lower.find("google docs") != std::string::npos ||
-        lower.find("google tài liệu") != std::string::npos ||
-        lower.find("tài liệu không có tiêu đề") != std::string::npos) return "docs.google.com";
-    if (lower.find("google sheets") != std::string::npos ||
-        lower.find("google trang tính") != std::string::npos ||
-        lower.find("bảng tính không có tiêu đề") != std::string::npos) return "sheets.google.com";
-    if (lower.find("google slides") != std::string::npos ||
-        lower.find("google trang trình bày") != std::string::npos ||
-        lower.find("bản trình bày không có tiêu đề") != std::string::npos) return "slides.google.com";
-    if (lower.find("google drive") != std::string::npos) return "drive.google.com";
-    if (lower.find("gmail") != std::string::npos) return "mail.google.com";
-    if (lower.find("google search") != std::string::npos || lower == "google") return "google.com";
-
-    // developer tools
-    if (lower.find("github") != std::string::npos) return "github.com";
-    if (lower.find("gitlab") != std::string::npos) return "gitlab.com";
-    if (lower.find("stackoverflow") != std::string::npos || lower.find("stack overflow") != std::string::npos) return "stackoverflow.com";
-    if (lower.find("hacker news") != std::string::npos) return "news.ycombinator.com";
-    if (lower.find("leetcode") != std::string::npos) return "leetcode.com";
-    if (lower.find("vercel") != std::string::npos) return "vercel.com";
-    if (lower.find("supabase") != std::string::npos) return "supabase.com";
-
-    // productivity and others
-    if (lower.find("monkeytype") != std::string::npos) return "monkeytype.com";
-    if (lower.find("discord") != std::string::npos) return "discord.com";
-    if (lower.find("telegram") != std::string::npos) return "web.telegram.org";
-    if (lower.find("zalo") != std::string::npos) return "chat.zalo.me";
-    if (lower.find("slack") != std::string::npos) return "slack.com";
-    if (lower.find("notion") != std::string::npos) return "notion.so";
-    if (lower.find("figma") != std::string::npos) return "figma.com";
-    if (lower.find("reddit") != std::string::npos) return "reddit.com";
-    if (lower.find("linkedin") != std::string::npos) return "linkedin.com";
-    if (lower.find("tiktok") != std::string::npos) return "tiktok.com";
-    if (lower.find("twitch") != std::string::npos) return "twitch.tv";
-    if (lower.find("wikipedia") != std::string::npos) return "wikipedia.org";
-    if (lower.find("medium") != std::string::npos) return "medium.com";
-    if (lower.find("substack") != std::string::npos) return "substack.com";
-
-    size_t last_sep = clean_title.rfind(" - ");
-    if (last_sep == std::string::npos) last_sep = clean_title.rfind(" | ");
-    if (last_sep != std::string::npos && last_sep + 3 < clean_title.size()) {
-        std::string last_seg = clean_title.substr(last_sep + 3);
-        while (!last_seg.empty() && (last_seg.front() == ' ' || last_seg.front() == '\t')) last_seg.erase(0, 1);
-        while (!last_seg.empty() && (last_seg.back() == ' ' || last_seg.back() == '\t')) last_seg.pop_back();
-        if (!last_seg.empty()) {
-            std::string seg_lower = last_seg;
-            for (char& c : seg_lower) c = tolower(c);
-            return seg_lower;
-        }
-    }
-
+    if (!last.empty() && last != label) return std::string(last);
     return clean_title;
 }
 

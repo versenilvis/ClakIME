@@ -41,7 +41,7 @@ bool ClakState::shouldUseUinput(bool use_surrounding, uint32_t action_type, cons
     if (action_type == CLAK_ACTION_ADDRESS_BAR_FIX) {
         return true;
     }
-    if (isBrowser() && (verifier_.isCanvasEditor() || verifier_.isRichTextEditor())) {
+    if (isBrowser() && verifier_.isRichTextEditor()) {
         return true;
     }
     return !use_surrounding;
@@ -165,18 +165,11 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     }
 
     if (is_meta || currentProfile()->preventsUinput()) {
-        verifier_.setCanvasEditor(false);
         verifier_.setRichTextEditor(false);
         verifier_.setDraftJsEditor(false);
     } else if (!is_gecko && has_surrounding && surr.isValid()) {
         const std::string& text = surr.text();
-        if (text == "  " || text == "\xc2\xa0\xc2\xa0") {
-            verifier_.setCanvasEditor(true);
-        } else if (verifier_.isCanvasEditor() && text.size() > 2 && text != "  " && text != "\xc2\xa0\xc2\xa0") {
-            verifier_.setCanvasEditor(false);
-        }
-        bool is_twitter_placeholder = (text.find("happening") != std::string::npos || text.find("diễn ra") != std::string::npos);
-        if (!config::isVSCodeApp(app) && (config::isDraftJsSite(site) || is_twitter_placeholder) &&
+        if (!config::isVSCodeApp(app) && config::isDraftJsSite(site) &&
             text.size() >= 2 && text.compare(text.size() - 2, 2, "\n\n") == 0) {
             verifier_.setDraftJsEditor(true);
             verifier_.setRichTextEditor(true);
@@ -187,7 +180,6 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     bool valid_surr = has_surrounding && surr.isValid() &&
                       surr.cursor() <= surr.text().size() &&
-                      !verifier_.isCanvasEditor() &&
                       !verifier_.isRichTextEditor();
     bool use_surrounding = valid_surr && currentProfile()->allowsSurroundingText();
 
@@ -424,9 +416,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     if (!fixed_override) {
         auto snap = toSnapshot(surr);
-        // Codex also ends its editor with newlines. Keep its adaptive delay
-        // instead of imposing the Messenger 40/60 ms minimum on every edit.
-        if (!ardia_direct && app != "codex-desktop" &&
+        if (!ardia_direct && !is_address_bar && !has_autofill_selection &&
+            (apps::isMessengerSite(site) || apps::isMessengerSite(app)) &&
             ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
             uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(snap) ? 60u : 40u;
             pacing.post_delay_ms = std::max(pacing.post_delay_ms, settle_delay);

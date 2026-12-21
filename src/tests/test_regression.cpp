@@ -12,6 +12,8 @@
 #include "config/config.h"
 #include "de/kde.h"
 #include "apps/terminal.h"
+#include "apps/browser.h"
+#include "apps/sites.h"
 #include "platform/text_utils.h"
 
 namespace clak {
@@ -190,14 +192,14 @@ TEST_F(RegressionCorpusTest, ArdiaWaylandCommitsImmediatelyWithoutPreedit) {
     EXPECT_FALSE(ic.typeChar('a', &state));
 }
 
-TEST_F(RegressionCorpusTest, ArdiaPaletteOverMessengerKeepsChatOnSurroundingText) {
+TEST_F(RegressionCorpusTest, ArdiaPaletteOverMessengerKeepsDesktopChatProfile) {
     platform::setMockActiveWindow(platform::WindowInfo{"ardia", "messenger.com", 1234});
     MockInputContext ic(instance_->inputContextManager(), "ardia");
     ic.setFrontend("wayland_v2");
     ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit |
                           fcitx::CapabilityFlag::FormattedPreedit | fcitx::CapabilityFlag::Preedit);
     ime::ClakState state(engine_.get(), &ic);
-    ASSERT_EQ(state.currentProfile()->name(), "Meta-SurroundingText");
+    ASSERT_EQ(state.currentProfile()->name(), de::isKdeSession() ? "DraftJS-Uinput" : "Meta-SurroundingText");
     for (bool frozen : {false, true}) {
         state.resetHard();
         if (frozen) ic.setSurrounding("chat ", 5, 5);
@@ -215,7 +217,14 @@ TEST_F(RegressionCorpusTest, ArdiaPaletteOverMessengerKeepsChatOnSurroundingText
     // The real Messenger field reports a moving caret on the same input context.
     ic.setSurrounding("dê", 2, 2);
     ic.typeChar('e', &state);
-    EXPECT_EQ(ic.deletions.size(), 1u);
+    if (de::isKdeSession()) {
+        EXPECT_TRUE(ic.deletions.empty());
+        ASSERT_EQ(state.expectedBackspaces(), 2u);
+        ic.sendCleanBackspace(&state);
+        ic.sendCleanBackspace(&state);
+    } else {
+        EXPECT_EQ(ic.deletions.size(), 1u);
+    }
     EXPECT_FALSE(state.isDeleting());
     EXPECT_EQ(ic.commits.back(), "ee");
 }
@@ -1081,9 +1090,60 @@ TEST_F(RegressionCorpusTest, test_regression_zero_cursor_surrounding_never_crash
     EXPECT_FALSE(state->isRichTextEditor());
 }
 
+TEST(SiteDetection, MatchesOnlyCompleteHostLabels) {
+    for (const auto* title : {"dropbox.com", "netflix.com", "x.com.example.org", "x.com.invalid",
+                              "https://example.org/?q=x.com", "example.org/path/x.com",
+                              "example.org/?next=https://x.com", "https://x.com - Google Search",
+                              "https://x.com@example.org/", "notfacebook.com", "messenger.com.fake",
+                              "nottiktok.com", "fakeclaude.ai", "notdocs.google.com", "threads.net.evil",
+                              "C++ threads", "Guide to Twitter", "Facebook support", "How to use Google Docs",
+                              "Messenger - Google Search", "x.com - Google Search", "X / XML"}) {
+        SCOPED_TRACE(title);
+        const auto site = apps::extractDomain("google-chrome", title);
+        EXPECT_FALSE(apps::isForceUinputSite(site)) << site;
+        EXPECT_FALSE(apps::isMetaSite(site)) << site;
+        EXPECT_FALSE(apps::isClaudeSite(site)) << site;
+    }
+}
+
+TEST(SiteDetection, RecognizesHostsAndBrowserTitles) {
+    for (const auto* title : {"X.COM", "X.COM.", "https://user:pass@M.X.COM:443/path",
+                              "mobile.Twitter.COM", "Home / X - Google Chrome", "Threads - Helium"}) {
+        EXPECT_TRUE(apps::isDraftJsSite(apps::extractDomain("google-chrome", title))) << title;
+    }
+    EXPECT_TRUE(apps::isMessengerSite("M.Facebook.COM"));
+    EXPECT_TRUE(apps::isMessengerSite(apps::extractDomain("ardia", "(3) Messenger | Chat")));
+    EXPECT_TRUE(apps::isGoogleDocsSite(apps::extractDomain("helium", "Notes - Google Docs")));
+    EXPECT_TRUE(apps::isTikTokSite("www.TIKTOK.COM"));
+    EXPECT_TRUE(apps::isClaudeSite("chat.Claude.ai"));
+    EXPECT_EQ(apps::extractDomain("google-chrome", ""), "google-chrome");
+    for (const auto* app : {"codex-desktop", "knowledge", "zenity", "operations", "electron-chat"}) {
+        EXPECT_EQ(apps::extractDomain(app, "Home / X"), app);
+    }
+    EXPECT_TRUE(apps::isChromiumApp("com.google.Chrome"));
+    EXPECT_TRUE(apps::isGeckoApp("org.mozilla.firefox"));
+}
+
+TEST_F(RegressionCorpusTest, OrdinaryEditorContentDoesNotTriggerSpecialRouting) {
+    for (const auto* text : {"  ", "\xc2\xa0\xc2\xa0", "What is happening?!\n\n", "đang diễn ra\n\n"}) {
+        SCOPED_TRACE(text);
+        MockInputContext ic(instance_->inputContextManager(), "google-chrome");
+        ic.auto_update_surrounding = true;
+        ime::ClakState state(engine_.get(), &ic);
+        const auto cursor = utils::utf8CharCount(text);
+        ic.setSurrounding(text, cursor, cursor);
+        ic.typeChar('a', &state);
+        EXPECT_FALSE(state.shouldUseUinput(true, 0, ic.surroundingText()));
+        ic.typeChar('a', &state);
+        EXPECT_FALSE(state.isDraftJsEditor());
+        EXPECT_FALSE(state.isRichTextEditor());
+        EXPECT_EQ(ic.surroundingText().text(), std::string(text) + "â");
+        EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+    }
+}
+
 TEST_F(RegressionCorpusTest, test_regression_twitter_draftjs_newline_proactive_detection) {
-    // Twitter/DraftJS composer often exposes surrounding text ending with double newlines "\n\n"
-    // or placeholder text. Clak must proactively identify it as DraftJS/RichText and route to uinput.
+    platform::setMockActiveWindow(platform::WindowInfo{"google-chrome", "Home / X", 1234});
     MockInputContext ic(instance_->inputContextManager(), "google-chrome");
     auto* state = ic.propertyFor(&engine_->factory());
 
@@ -1831,9 +1891,12 @@ TEST_F(RegressionCorpusTest, CodexTrailingNewlinesDoNotOverrideAdaptiveDelay) {
     EXPECT_LT(first, 40u);
     EXPECT_LT(later, 40u);
     EXPECT_EQ(first, later);
-    // An unidentified browser chat still needs the conservative fallback.
-    EXPECT_EQ(delayFor("google-chrome", "", "a\n"), 60u);
-    EXPECT_EQ(delayFor("google-chrome", "", "đang a\n\n"), 40u);
+    EXPECT_LT(delayFor("google-chrome", "", "a\n"), 40u);
+    EXPECT_LT(delayFor("google-chrome", "example.org", "đang a\n\n"), 40u);
+    if (de::isKdeSession()) {
+        EXPECT_EQ(delayFor("google-chrome", "Messenger", "a\n"), 60u);
+        EXPECT_EQ(delayFor("google-chrome", "Messenger", "đang a\n\n"), 40u);
+    }
 }
 
 TEST_F(RegressionCorpusTest, test_regression_messenger_composer_shape_and_settle_pacing) {

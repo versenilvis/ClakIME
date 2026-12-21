@@ -8,6 +8,7 @@
 namespace clak {
 namespace apps {
 
+bool isMessengerSite(const std::string& site);
 bool isMetaSite(const std::string& site);
 bool isTikTokSite(const std::string& site);
 bool isDraftJsSite(const std::string& site);

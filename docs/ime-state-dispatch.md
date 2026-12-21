@@ -40,7 +40,8 @@ Trên Wayland, các ứng dụng có cách cài đặt giao thức `zwp_text_inp
 - **WPS Office**: Trên môi trường XWayland, WPS Office bỏ qua lệnh `forwardKey` của DBus. Clak bắt buộc điều hướng sang **Uinput**.
 - **Họ VSCode (Antigravity IDE, VSCode, Cursor, Windsurf, VSCodium)**: Terminal tích hợp bên trong chạy bằng `xterm.js`. Thành phần này hoàn toàn không hỗ trợ lệnh `delete_surrounding_text` của Wayland. Clak gom họ VSCode vào nhóm Terminal và chuyển sang **Uinput** với nhịp pacing 15ms/4ms.
 - **Gecko (Firefox / Zen Browser)**: Lỗi xóa xung quanh kéo dài nhiều năm trên Wayland (DOM không cập nhật kịp thời, text bị stale). Clak bắt buộc điều hướng sang kênh **Uinput**.
-- **Google Docs (Canvas Editor)**: Không dùng DOM HTML thông thường mà vẽ chữ lên HTML5 Canvas, surrounding text chỉ là 2 dấu cách giả lập (`  `). Clak bắt buộc điều hướng sang **Uinput**.
+- Clak chọn **Uinput** cho Google Docs, Sheets và Slides dựa trên tên miền hoặc tiêu đề tab. Hai dấu cách trong ô nhập thông thường không đủ để xác định trình soạn thảo Canvas.
+- Fcitx5 chỉ áp dụng mức chờ 60 ms cho từ đầu và 40 ms cho các từ sau khi nhận diện được Facebook hoặc Messenger và con trỏ nằm trước phần xuống dòng cuối ô chat. Thanh địa chỉ và vùng chọn gợi ý được xử lý riêng.
 - **Terminal Native (Kitty, Ghostty, Alacritty, Foot)**: Terminal bảo vệ buffer PTY, không hỗ trợ xóa lùi ngữ cảnh Wayland. Clak dùng **Uinput**.
 - **Address Bar (Thanh địa chỉ URL)**: Khi xuất hiện gợi ý tự động (autofill), con trỏ bị bôi đen hoặc nhảy về cuối. Clak dùng Uinput kèm thuật toán đếm bù 1 ký tự gợi ý.
 - **Steam Client**: Steam chạy CEF qua XWayland trong container Pressure-Vessel. Sự kiện uinput kernel không đi xuyên container một cách đồng bộ. Clak chuyển riêng sang **Steam Pipeline**.
@@ -59,7 +60,7 @@ bool ClakState::shouldUseUinput(bool use_surrounding, uint32_t action_type, cons
     if (config::isSteamApp(app)) return false;
     if (action_type == CLAK_ACTION_ADDRESS_BAR_FIX) return true;
     if (config::isForceUinputSite(site) || isDraftJsEditor()) return true;
-    if (verifier_.isCanvasEditor() || verifier_.isRichTextEditor()) return true;
+    if (verifier_.isRichTextEditor()) return true;
     return !use_surrounding;
 }
 ```

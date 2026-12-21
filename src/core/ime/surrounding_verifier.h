@@ -36,8 +36,6 @@ public:
     ignored_deletes_.reset();
   }
 
-  bool isCanvasEditor() const { return is_canvas_editor_; }
-  void setCanvasEditor(bool val) { is_canvas_editor_ = val; }
 
   bool isRichTextEditor() const { return is_rich_text_editor_; }
   void setRichTextEditor(bool val) { is_rich_text_editor_ = val; }
@@ -57,7 +55,6 @@ private:
   std::bitset<kWindow> mismatches_;
   std::bitset<kWindow> trailing_extras_;
   std::bitset<kWindow> ignored_deletes_;
-  bool is_canvas_editor_{false};
   bool is_rich_text_editor_{false};
   bool is_draftjs_editor_{false};
 };

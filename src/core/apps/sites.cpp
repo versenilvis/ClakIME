@@ -1,71 +1,54 @@
 #include "apps/sites.h"
 #include "config/config.h"
 #include "de/kde.h"
-#include <vector>
+#include <string_view>
+#include <strings.h>
 
 namespace clak {
 namespace apps {
 
+namespace {
+
+bool matchesHost(std::string_view host, std::string_view domain) {
+    if (!host.empty() && host.back() == '.') host.remove_suffix(1);
+    if (host.size() < domain.size()) return false;
+    const auto offset = host.size() - domain.size();
+    if (offset && (host[offset - 1] != '.' || host.front() == '.' ||
+                   host.find("..") != std::string_view::npos ||
+                   host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string_view::npos)) {
+        return false;
+    }
+    return strncasecmp(host.data() + offset, domain.data(), domain.size()) == 0;
+}
+
+} // namespace
+
+bool isMessengerSite(const std::string& site) {
+    return matchesHost(site, "facebook.com") || matchesHost(site, "messenger.com") ||
+           strcasecmp(site.c_str(), "facebook") == 0 || strcasecmp(site.c_str(), "messenger") == 0;
+}
+
 bool isMetaSite(const std::string& site) {
-    static const std::vector<std::string> base_meta_sites = {
-        "instagram.com", "web.whatsapp.com"
-    };
-    static const std::vector<std::string> hypr_meta_sites = {
-        "facebook.com", "messenger.com", "facebook", "messenger"
-    };
-    for (const auto& s : base_meta_sites) {
-        if (site == s || site.find(s) != std::string::npos) return true;
-    }
-    // on hyprland and non-kde sessions, keep facebook and messenger on surrounding text
-    if (!de::isKdeSession()) {
-        for (const auto& s : hypr_meta_sites) {
-            if (site == s || site.find(s) != std::string::npos) return true;
-        }
-    }
-    return false;
+    return matchesHost(site, "instagram.com") || matchesHost(site, "web.whatsapp.com") ||
+           (!de::isKdeSession() && isMessengerSite(site));
 }
 
 bool isTikTokSite(const std::string& site) {
-    static const std::vector<std::string> tiktok_sites = {
-        "tiktok.com", "tiktok"
-    };
-    for (const auto& s : tiktok_sites) {
-        if (site == s || site.find(s) != std::string::npos) return true;
-    }
-    return false;
+    return matchesHost(site, "tiktok.com") || strcasecmp(site.c_str(), "tiktok") == 0;
 }
 
 bool isClaudeSite(const std::string& site) {
-    return site == "claude.ai" || site.find("claude.ai") != std::string::npos;
+    return matchesHost(site, "claude.ai");
 }
 
 bool isDraftJsSite(const std::string& site) {
-    static const std::vector<std::string> draftjs_sites = {
-        "x.com", "twitter.com", "threads.net"
-    };
-    static const std::vector<std::string> kde_meta_sites = {
-        "facebook.com", "messenger.com", "facebook", "messenger"
-    };
-    for (const auto& s : draftjs_sites) {
-        if (site == s || site.find(s) != std::string::npos) return true;
-    }
-    // on kde plasma sessions, route facebook and messenger to uinput
-    if (de::isKdeSession()) {
-        for (const auto& s : kde_meta_sites) {
-            if (site == s || site.find(s) != std::string::npos) return true;
-        }
-    }
-    return false;
+    return matchesHost(site, "x.com") || matchesHost(site, "twitter.com") ||
+           matchesHost(site, "threads.net") || (de::isKdeSession() && isMessengerSite(site));
 }
 
 bool isGoogleDocsSite(const std::string& site) {
-    static const std::vector<std::string> docs_sites = {
-        "docs.google.com", "sheets.google.com", "slides.google.com"
-    };
-    for (const auto& s : docs_sites) {
-        if (site == s || site.find(s) != std::string::npos) return true;
-    }
-    return false;
+    return matchesHost(site, "docs.google.com") || matchesHost(site, "sheets.google.com") ||
+           matchesHost(site, "slides.google.com");
 }
 
 bool isForceUinputSite(const std::string& site) {

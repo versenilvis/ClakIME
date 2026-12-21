@@ -159,14 +159,12 @@ void ClakIbusSession::syncRuntimeQuirks(const std::string& app, const std::strin
     auto q = ClakIbusRuntime::instance().getAppQuirks(app, site);
     verifier_.setRichTextEditor(q.is_rich_text);
     verifier_.setDraftJsEditor(q.is_draftjs);
-    verifier_.setCanvasEditor(q.is_canvas);
 }
 
 void ClakIbusSession::persistRuntimeQuirks(const std::string& app, const std::string& site) {
     RuntimeAppQuirks q{
         verifier_.isRichTextEditor(),
-        verifier_.isDraftJsEditorDirect(),
-        verifier_.isCanvasEditor()};
+        verifier_.isDraftJsEditorDirect()};
     ClakIbusRuntime::instance().updateAppQuirks(app, site, q);
 }
 
@@ -442,7 +440,7 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
     }
 
     bool valid_surr = surr.isValid() && surr.cursor <= surr.text.size() &&
-                      !verifier_.isCanvasEditor() && !verifier_.isRichTextEditor();
+                      !verifier_.isRichTextEditor();
     bool is_draftjs = editor_context_.isDraftJsEditor();
     bool use_surrounding = currentProfile()->allowsSurroundingText() && valid_surr && !is_draftjs;
 

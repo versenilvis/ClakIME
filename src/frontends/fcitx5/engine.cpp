@@ -392,7 +392,7 @@ RuntimeAppQuirks ClakEngine::getAppQuirks(const std::string& app, const std::str
 void ClakEngine::updateAppQuirks(const std::string& app, const std::string& site, const RuntimeAppQuirks& quirks) {
   std::string key = makeQuirkKey(app, site);
   if (key.empty()) return;
-  if (!quirks.is_rich_text && !quirks.is_draftjs && !quirks.is_canvas) {
+  if (!quirks.is_rich_text && !quirks.is_draftjs) {
     app_quirks_.erase(key);
     return;
   }

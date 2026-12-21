@@ -11,7 +11,6 @@ void SurroundingVerifier::reset(bool hard_reset) {
     verify_.pending = false;
     if (hard_reset) {
         clearMismatches();
-        is_canvas_editor_ = false;
         is_rich_text_editor_ = false;
         is_draftjs_editor_ = false;
     }

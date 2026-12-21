@@ -19,7 +19,6 @@ class ClakIbusSession;
 struct RuntimeAppQuirks {
     bool is_rich_text{false};
     bool is_draftjs{false};
-    bool is_canvas{false};
 };
 
 class ClakIbusRuntime {
