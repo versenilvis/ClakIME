@@ -269,7 +269,7 @@ std::string extractDomain(const std::string& app, const std::string& title) {
 
     std::string clean_title = title;
     static const std::vector<std::string> browser_suffixes = {
-        " - Helium", " - Google Chrome", " - Chromium", " - Brave",
+        " - Ardia", " - Helium", " - Google Chrome", " - Chromium", " - Brave",
         " - Mozilla Firefox", " - Firefox", " - Vivaldi", " - Opera",
         " - Microsoft Edge", " - Zen Browser", " - Thorium", " - Floorp",
         " - Arc", " - Waterfox", " - Librewolf",
@@ -317,6 +317,18 @@ std::string extractDomain(const std::string& app, const std::string& title) {
     if (url) return host.empty() ? app : std::string(host);
     if (label.find(' ') == std::string_view::npos && host.find('.') != std::string_view::npos)
         return std::string(host);
+
+    // Some X post titles omit the final " / X". Require a named author
+    // and a quoted post, so articles and searches mentioning X stay generic.
+    for (std::string_view marker : {" on x:", " on x：", " trên x:", " trên x："}) {
+        const auto pos = label.find(marker);
+        if (pos == std::string_view::npos || pos == 0) continue;
+        auto post = label.substr(pos + marker.size());
+        while (!post.empty() && post.front() == ' ') post.remove_prefix(1);
+        if ((post.size() >= 2 && post.front() == '"' && post.back() == '"') ||
+            (post.size() >= 6 && post.substr(0, 3) == "“" && post.substr(post.size() - 3) == "”"))
+            return "x.com";
+    }
 
     // Prefer the product suffix over a topic such as "Messenger - Google Search".
     static const std::unordered_map<std::string_view, std::string> products = {

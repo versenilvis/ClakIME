@@ -11,6 +11,7 @@
 #include "platform/window_info.h"
 #include "config/config.h"
 #include "de/kde.h"
+#include "de/hyprland.h"
 #include "apps/terminal.h"
 #include "apps/browser.h"
 #include "apps/sites.h"
@@ -227,6 +228,59 @@ TEST_F(RegressionCorpusTest, ArdiaPaletteOverMessengerKeepsDesktopChatProfile) {
     }
     EXPECT_FALSE(state.isDeleting());
     EXPECT_EQ(ic.commits.back(), "ee");
+}
+
+TEST(SiteDetection, XPostTitlesRequireProductSuffixOrQuotedPost) {
+    for (const auto* title : {R"(Alex on X: "Hello")", "Minh trên X: “Chào bạn”",
+                              "Alex on X：\"Hello\" - Ardia", "(2) Mai trên X: \"Chào\" / X - Google Chrome",
+                              "Mai on X: \"a - b | c\" / X", "Home / X"}) {
+        EXPECT_EQ(apps::extractDomain("ardia", title), "x.com") << title;
+    }
+    for (const auto* title : {"Tips on X: new features", "on X: \"Hello\"",
+                              "Alex on X: \"Hello\" - Google Search", "Working on X: a guide - GitHub",
+                              "https://example.org/?q=x.com", "Guide to X - Ardia", "netflix.com"}) {
+        EXPECT_FALSE(apps::isDraftJsSite(apps::extractDomain("ardia", title))) << title;
+    }
+}
+
+TEST_F(RegressionCorpusTest, ArdiaXPostReplyUsesDraftJsWithoutClearingCompletion) {
+    platform::WindowInfo win;
+    ASSERT_TRUE(de::parseHyprlandActiveWindowJson(
+        R"({"class":"ardia","title":"Mai on X: \"Chào \\ bạn\" / X","pid":1234})", win));
+    ASSERT_EQ(win.win_title, R"(Mai on X: "Chào \ bạn" / X)");
+    platform::setMockActiveWindow(win);
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("\n\n", 0, 0);
+    ASSERT_EQ(state.currentProfile()->name(), "DraftJS-Uinput");
+    ic.typeString("dd", &state);
+    ASSERT_EQ(state.expectedBackspaces(), 2u);
+    ic.sendCleanBackspace(&state);
+    ic.sendCleanBackspace(&state);
+    ASSERT_FALSE(ic.commits.empty());
+    EXPECT_EQ(ic.commits.back(), "đ");
+    EXPECT_TRUE(ic.deletions.empty());
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+}
+
+TEST_F(RegressionCorpusTest, ArdiaExplicitUrlOverXPostKeepsCompletionHandling) {
+    platform::setMockActiveWindow(platform::WindowInfo{"ardia", R"(Mai on X: "Hello" / X)", 1234});
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit |
+                          fcitx::CapabilityFlag::Url);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("\n\n", 0, 0);
+    ASSERT_EQ(state.currentProfile()->name(), "address-bar");
+    ic.typeString("dee", &state);
+    ASSERT_EQ(state.expectedBackspaces(), 3u);
+    ASSERT_FALSE(ic.commits.empty());
+    EXPECT_EQ(ic.commits.back(), " ");
+    for (int i = 0; i < 3; ++i) ic.sendCleanBackspace(&state);
+    EXPECT_EQ(ic.commits.back(), "ê");
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
 }
 
 TEST_F(RegressionCorpusTest, ArdiaPaletteIgnoresDraftJsTabAndNewlinePlaceholder) {

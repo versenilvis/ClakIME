@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "de/sway_niri.h"
+#include "de/hyprland.h"
 #include "platform/window_info.h"
 
 #include <atomic>
@@ -104,6 +105,21 @@ std::string makeSwayIpcFrame(uint32_t type, const std::string& json) {
     std::memcpy(frame.data() + 10, &type, 4);
     std::memcpy(frame.data() + 14, json.data(), json.size());
     return frame;
+}
+
+TEST(WindowTrackerTest, HyprlandReadsOnlyTopLevelFieldsAndDecodesEscapes) {
+    clak::window::WindowInfo info;
+    ASSERT_TRUE(clak::de::parseHyprlandActiveWindowJson(
+        R"({"workspace":{"title":"Other","class":"ignored"},"title":"\"A\"\nB\u0020\/ X","class":"ardia","pid":42})", info));
+    EXPECT_EQ(info.win_title, "\"A\"\nB / X");
+    EXPECT_EQ(info.win_class, "ardia");
+    EXPECT_EQ(info.pid, 42);
+    EXPECT_FALSE(clak::de::parseHyprlandActiveWindowJson(R"({"class":"ardia","title":"truncated\")", info));
+    EXPECT_FALSE(clak::de::parseHyprlandActiveWindowJson(R"({"class":"ardia",)", info));
+    EXPECT_FALSE(clak::de::parseHyprlandActiveWindowJson("{}", info));
+    EXPECT_EQ(info.pid, 42);
+    ASSERT_TRUE(clak::de::parseHyprlandActiveWindowJson(R"({"class":"ardia","title":"","initialTitle":"old"})", info));
+    EXPECT_TRUE(info.win_title.empty());
 }
 
 TEST(WindowTrackerTest, ParseSwayTree_WaylandFocusedWindow) {

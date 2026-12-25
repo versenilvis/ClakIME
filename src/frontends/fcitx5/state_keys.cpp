@@ -134,7 +134,11 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     const bool ardia_wayland = ardia_single_line && has_surrounding &&
         flags.test(fcitx::CapabilityFlag::ClientUnfocusCommit) &&
         ic_->frontend() && std::string_view(ic_->frontend()) == "wayland_v2";
-    const bool ardia_placeholder = ardia_wayland && surr.isValid() &&
+    // DraftJS can keep its empty two-newline snapshot during a replacement.
+    // Clearing an inline completion here would insert a space and erase one extra character.
+    const bool draftjs_empty = ardia_wayland && surr.isValid() && surr.text() == "\n\n" &&
+                               config::isDraftJsSite(site) && !flags.test(fcitx::CapabilityFlag::Url);
+    const bool ardia_placeholder = ardia_wayland && surr.isValid() && !draftjs_empty &&
         surr.cursor() == surr.anchor() &&
         (surr.text().empty() || surr.text() == "\n" || surr.text() == "\n\n");
     // A valid snapshot can still belong to the page behind the palette.
@@ -142,7 +146,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     // time for the compositor to deliver normal asynchronous updates.
     const bool ardia_word_key = ardia_wayland && profile_app_mode_ == 0 &&
         ((sym >= 'a' && sym <= 'z') || (sym >= 'A' && sym <= 'Z') || (sym >= '0' && sym <= '9'));
-    const bool track_ardia = ardia_word_key && surr.isValid() && !ardia_placeholder &&
+    const bool track_ardia = ardia_word_key && surr.isValid() && !ardia_placeholder && !draftjs_empty &&
         surr.cursor() == surr.anchor();
     const size_t fingerprint = track_ardia ? std::hash<std::string>{}(surr.text()) : 0;
     if (!track_ardia || ardia_snapshot_.cursor != surr.cursor() ||
@@ -483,6 +487,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                            " valid=" + std::to_string(surr.isValid()) +
                            " stale=" + std::to_string(ardia_stale) +
                            " placeholder=" + std::to_string(ardia_placeholder) +
+                           " draftjs_empty=" + std::to_string(draftjs_empty) +
+                           " draftjs=" + std::to_string(is_draftjs) +
                            " clear_completion=" + std::to_string(clear_completion) +
                            " selection=" + std::to_string(has_selection) +
                            " extra=" + std::to_string(autofill_extra) +

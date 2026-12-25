@@ -1,5 +1,7 @@
 #include "de/hyprland.h"
 #include <cstdlib>
+#include <chrono>
+#include <cerrno>
 #include <cstring>
 #include <unistd.h>
 #include <dirent.h>
@@ -66,42 +68,26 @@ bool queryHyprlandActiveWindow(window::WindowInfo& info) {
     const char* cmd = "j/activewindow";
     send(fd, cmd, strlen(cmd), MSG_NOSIGNAL);
 
+    // Long titles can span multiple reads. Keep one time budget for the whole reply.
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(15);
+    constexpr size_t max_reply = 256 * 1024;
     std::string response;
     char buf[4096];
     struct pollfd pfd{fd, POLLIN, 0};
-    if (poll(&pfd, 1, 15) > 0) {
-        ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
-        if (n > 0) {
-            buf[n] = '\0';
-            response.assign(buf, n);
-        }
+    while (response.size() < max_reply) {
+        const auto remaining = ceil<milliseconds>(deadline - steady_clock::now()).count();
+        if (remaining <= 0) break;
+        const int ready = poll(&pfd, 1, static_cast<int>(remaining));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
+        const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) break;
+        response.append(buf, static_cast<size_t>(n));
     }
     close(fd);
-
-    const char* p = strstr(response.c_str(), "\"pid\":");
-    if (p) {
-        p += 6;
-        while (*p == ' ' || *p == '\t') p++;
-        info.pid = static_cast<pid_t>(atoi(p));
-    }
-
-    p = strstr(response.c_str(), "\"class\":");
-    if (p) {
-        p += 8;
-        while (*p == ' ' || *p == '\t' || *p == '\"') p++;
-        const char* end = strchr(p, '\"');
-        if (end) info.win_class = std::string(p, end - p);
-    }
-
-    p = strstr(response.c_str(), "\"title\":");
-    if (p) {
-        p += 8;
-        while (*p == ' ' || *p == '\t' || *p == '\"') p++;
-        const char* end = strchr(p, '\"');
-        if (end) info.win_title = std::string(p, end - p);
-    }
-
-    return !info.win_class.empty();
+    return response.size() <= max_reply && parseHyprlandActiveWindowJson(response, info);
 }
 
 std::optional<uint64_t> queryHyprlandRepeatDelayUs() {

@@ -1,4 +1,5 @@
 #include "de/sway_niri.h"
+#include "de/hyprland.h"
 
 #include <cctype>
 #include <cerrno>
@@ -320,7 +321,7 @@ bool parseSwayNode(JsonCursor& cur, window::WindowInfo& info, int depth) {
     return false;
 }
 
-bool parseNiriWindowObject(JsonCursor& cur, window::WindowInfo& info, int depth) {
+bool parseWindowObject(JsonCursor& cur, window::WindowInfo& info, int depth, const char* app_key) {
     if (depth > kMaxJsonDepth || !cur.consume('{')) return false;
     if (cur.consume('}')) return false;
 
@@ -329,9 +330,9 @@ bool parseNiriWindowObject(JsonCursor& cur, window::WindowInfo& info, int depth)
     int64_t pid = 0;
 
     std::string key;
-    while (cur.pos < cur.src.size()) {
+    while (true) {
         if (!cur.parseString(key) || !cur.consume(':')) return false;
-        if (key == "app_id" && cur.peek() == '"') {
+        if (key == app_key && cur.peek() == '"') {
             if (!cur.parseString(app_id)) return false;
         } else if (key == "title" && cur.peek() == '"') {
             if (!cur.parseString(title)) return false;
@@ -354,6 +355,16 @@ bool parseNiriWindowObject(JsonCursor& cur, window::WindowInfo& info, int depth)
 
 } // namespace
 
+bool parseHyprlandActiveWindowJson(const std::string& json, window::WindowInfo& info) {
+    JsonCursor cur{json, 0};
+    window::WindowInfo parsed;
+    if (!parseWindowObject(cur, parsed, 0, "class") || parsed.win_class.empty()) return false;
+    cur.skipWs();
+    if (cur.pos != json.size()) return false;
+    info = std::move(parsed);
+    return true;
+}
+
 bool parseSwayTreeJson(const std::string& json, window::WindowInfo& info) {
     JsonCursor cur{json, 0};
     return parseSwayNode(cur, info, 0);
@@ -374,7 +385,7 @@ bool parseNiriFocusedWindowJson(const std::string& json, window::WindowInfo& inf
                 if (!cur.parseString(ok_key) || !cur.consume(':')) return false;
                 if (ok_key == "FocusedWindow") {
                     if (cur.peek() != '{') return false;
-                    return parseNiriWindowObject(cur, info, 1);
+                    return parseWindowObject(cur, info, 1, "app_id");
                 }
                 if (!cur.skipValue(2)) return false;
                 if (cur.consume(',')) continue;

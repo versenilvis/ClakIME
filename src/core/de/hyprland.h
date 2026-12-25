@@ -8,6 +8,7 @@
 namespace clak {
 namespace de {
 
+bool parseHyprlandActiveWindowJson(const std::string& json, window::WindowInfo& info);
 bool queryHyprlandActiveWindow(window::WindowInfo& info);
 std::optional<uint64_t> queryHyprlandRepeatDelayUs();
 std::optional<uint64_t> queryHyprlandRepeatIntervalUs();
