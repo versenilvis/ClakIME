@@ -57,7 +57,8 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
     - Mặc định: `2ms`.
     - Giúp ứng dụng nhận diện và xóa từng ký tự một cách ổn định theo chu kỳ đồng hồ.
 2. `post_delay_ms` (Khoảng chờ trước phím chốt):
-   - Mặc định cho ứng dụng thông thường (Gecko, Docs, chèn giữa chữ trên Web): `2ms`
+   - Mặc định cho ứng dụng thông thường (Gecko, chèn giữa chữ trên Web): `2ms`
+   - Khi bật adaptive, Google Docs, Sheets và Slides dùng chung nhóm riêng `GoogleDocs`. Thời gian chờ bắt đầu ở 16 ms và dao động từ 13 đến 35 ms. Khoảng cách giữa các phím Backspace bắt đầu ở 3 ms và dao động từ 2 đến 10 ms. Phản hồi phím chốt chỉ cho biết thời gian xử lý phím. Clak chưa xác minh được chữ trên Canvas.
    - Terminal Native (Kitty, Ghostty, Alacritty) và Họ VSCode (Antigravity IDE, VSCode, Cursor, Windsurf, VSCodium): `15ms` (`kTerminalPostDelayMs`) và `gap_ms = 4ms` (`kTerminalGapMs`). Mức nhịp này đảm bảo đồng bộ hoàn hảo cho cả terminal thuần Wayland FIFO như Kitty, terminal nền GTK4/GDK event loop như Ghostty, lẫn terminal tích hợp `xterm.js` trong họ VSCode, tránh hiện tượng commit bị chen vào giữa các phím backspace
    - Riêng trường hợp Address Bar có gợi ý tự động (autofill popup): `20ms` (`kAddressBarPostDelayMs`). Mức delay 20ms này là bắt buộc để trình duyệt (Chromium/Gecko) có đủ thời gian đóng popup gợi ý và tính toán lại con trỏ, ngăn ngừa triệt để lỗi nuốt phím và lỗi nhân đôi `dd -> dđ`
 3. Không làm block Event Loop của Fcitx5:

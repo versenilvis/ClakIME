@@ -502,6 +502,31 @@ TEST_F(RegressionCorpusTest, test_regression_hyprland_stale_selection_during_ret
     EXPECT_TRUE(state.isAutofillCertain(ic.surroundingText()));
 }
 
+TEST_F(RegressionCorpusTest, ArdiaDocsCanvasUsesDedicatedAdaptiveDelay) {
+    platform::setMockActiveWindow(platform::WindowInfo{"ardia", "Notes - Google Docs - Ardia", 1234});
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::ClientUnfocusCommit);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("  ", 1, 1);
+    uint32_t delay = 0, gap = 0;
+    uinput::UinputTool::instance().setMockHandler([&](size_t, uint32_t post, uint32_t, uint32_t spacing) {
+        delay = post;
+        gap = spacing;
+        return true;
+    });
+    ic.typeString("dd", &state);
+    ASSERT_EQ(state.expectedBackspaces(), 2u);
+    EXPECT_EQ(delay, 16u);
+    EXPECT_EQ(gap, 3u);
+    ic.sendCleanBackspace(&state);
+    ic.sendCleanBackspace(&state);
+    ASSERT_FALSE(ic.commits.empty());
+    EXPECT_EQ(ic.commits.back(), "đ");
+    EXPECT_TRUE(ic.deletions.empty());
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+}
+
 TEST_F(RegressionCorpusTest, test_regression_docs_cascading_chars) {
     // google docs must route to uinput to avoid cascading duplicate characters
     MockInputContext ic(instance_->inputContextManager(), "google-chrome");

@@ -15,7 +15,8 @@ enum class PacingGroup {
     TerminalUinput,
     HeavyApp,
     SteamCEF,
-    Default
+    Default,
+    GoogleDocs
 };
 
 enum class IncidentType {
@@ -81,6 +82,7 @@ public:
             case PacingGroup::TerminalUinput: return "TerminalUinput";
             case PacingGroup::HeavyApp: return "HeavyApp";
             case PacingGroup::SteamCEF: return "SteamCEF";
+            case PacingGroup::GoogleDocs: return "GoogleDocs";
             case PacingGroup::Default: default: return "Default";
         }
     }
@@ -113,6 +115,7 @@ private:
     GroupState heavy_app_;
     GroupState steam_cef_;
     GroupState default_group_;
+    GroupState google_docs_;
 };
 
 // resolve xdg state path (~/.local/state/clak/pacing.json)

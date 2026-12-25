@@ -43,6 +43,14 @@ AdaptivePacingEngine::AdaptivePacingEngine(bool enabled)
         default_group_.metrics = {8, 2, 4, 30, 2, 10, 0, 0, 0, 0, 8, 30, config::kDefaultUinputHoldUs, 4, 0};
     }
 
+    // Docs uses a canvas. A quick sentinel does not confirm that the editor
+    // has applied the deletion, so keep its own minimum even during bursts.
+    if (isSimpleBackoffMode()) {
+        google_docs_.metrics = default_group_.metrics;
+    } else {
+        google_docs_.metrics = {16, 3, 13, 35, 2, 10, 0, 0, 0, 0, 8, 30, config::kDefaultUinputHoldUs, 13, 0};
+    }
+
     const char* env_hold = utils::clakGetEnv("CLAK_UINPUT_HOLD_US");
     if (env_hold) {
         try {
@@ -52,6 +60,7 @@ AdaptivePacingEngine::AdaptivePacingEngine(bool enabled)
             heavy_app_.metrics.hold_us = h;
             steam_cef_.metrics.hold_us = h;
             web_draftjs_.metrics.hold_us = h;
+            google_docs_.metrics.hold_us = h;
         } catch (...) {}
     }
 
@@ -59,7 +68,7 @@ AdaptivePacingEngine::AdaptivePacingEngine(bool enabled)
     if (env_pinned) {
         try {
             uint32_t p = static_cast<uint32_t>(std::stoul(env_pinned));
-            for (auto* g : {&web_draftjs_, &terminal_uinput_, &heavy_app_, &steam_cef_, &default_group_}) {
+            for (auto* g : {&web_draftjs_, &terminal_uinput_, &heavy_app_, &steam_cef_, &default_group_, &google_docs_}) {
                 g->metrics.post_delay_ms = p;
                 g->metrics.floor_post_ms = p;
                 g->metrics.ceiling_post_ms = p;
@@ -72,7 +81,7 @@ AdaptivePacingEngine::AdaptivePacingEngine(bool enabled)
     if (env_pinned_gap) {
         try {
             uint32_t g_val = static_cast<uint32_t>(std::stoul(env_pinned_gap));
-            for (auto* g : {&web_draftjs_, &terminal_uinput_, &heavy_app_, &steam_cef_, &default_group_}) {
+            for (auto* g : {&web_draftjs_, &terminal_uinput_, &heavy_app_, &steam_cef_, &default_group_, &google_docs_}) {
                 g->metrics.gap_ms = g_val;
                 g->metrics.floor_gap_ms = g_val;
                 g->metrics.ceiling_gap_ms = g_val;
@@ -107,6 +116,8 @@ AdaptivePacingEngine::GroupState& AdaptivePacingEngine::getGroup(PacingGroup gro
             return heavy_app_;
         case PacingGroup::SteamCEF:
             return steam_cef_;
+        case PacingGroup::GoogleDocs:
+            return google_docs_;
         case PacingGroup::Default:
         default:
             return default_group_;
@@ -123,6 +134,8 @@ const AdaptivePacingEngine::GroupState& AdaptivePacingEngine::getGroup(PacingGro
             return heavy_app_;
         case PacingGroup::SteamCEF:
             return steam_cef_;
+        case PacingGroup::GoogleDocs:
+            return google_docs_;
         case PacingGroup::Default:
         default:
             return default_group_;
@@ -413,7 +426,10 @@ void AdaptivePacingEngine::recordRtt(PacingGroup group, uint64_t rtt_us, uint64_
                 if (g.metrics.ssthresh_post_ms > g.metrics.post_delay_ms) {
                     g.metrics.ssthresh_post_ms = g.metrics.post_delay_ms;
                 }
-            } else if (group == PacingGroup::WebDraftJs || group == PacingGroup::HeavyApp || rtt_ms >= 60) {
+            } else if (group == PacingGroup::WebDraftJs || group == PacingGroup::HeavyApp ||
+                       (group != PacingGroup::GoogleDocs && rtt_ms >= 60)) {
+                // For Docs, observeAck already increases the delay once per slow ack.
+                // Mirroring the same RTT here would also jump to the ceiling on a single stall.
                 if (g.metrics.smoothed_rtt_ms > g.metrics.floor_post_ms) {
                     uint32_t target_post = std::min(g.metrics.ceiling_post_ms, g.metrics.smoothed_rtt_ms);
                     if (target_post > g.metrics.post_delay_ms) {
@@ -517,6 +533,9 @@ uint32_t AdaptivePacingEngine::calculatePreDelay(PacingGroup group, uint64_t las
 PacingGroup AdaptivePacingEngine::classify(const std::string& app, const std::string& site, bool is_autofill, bool is_draftjs, bool is_terminal) {
     if (is_terminal) {
         return PacingGroup::TerminalUinput;
+    }
+    if (!is_autofill && apps::isGoogleDocsSite(site)) {
+        return PacingGroup::GoogleDocs;
     }
     if (is_draftjs || config::isDraftJsSite(site) || config::isTikTokSite(site)) {
         return PacingGroup::WebDraftJs;

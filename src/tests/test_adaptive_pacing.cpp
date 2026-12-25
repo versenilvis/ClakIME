@@ -15,6 +15,48 @@ protected:
     }
 };
 
+TEST_F(AdaptivePacingTest, GoogleDocsUsesItsOwnGroupExceptForAddressBarAndTerminal) {
+    for (auto site : {"docs.google.com", "sheets.google.com", "slides.google.com", "M.Docs.Google.Com"}) {
+        EXPECT_EQ(AdaptivePacingEngine::classify("ardia", site, false), PacingGroup::GoogleDocs);
+    }
+    EXPECT_EQ(AdaptivePacingEngine::classify("ardia", "docs.google.com", true), PacingGroup::WebDraftJs);
+    EXPECT_EQ(AdaptivePacingEngine::classify("ardia", "docs.google.com", false, false, true), PacingGroup::TerminalUinput);
+    EXPECT_EQ(AdaptivePacingEngine::classify("ardia", "docs.google.com.example.org", false), PacingGroup::Default);
+}
+
+TEST_F(AdaptivePacingTest, GoogleDocsBacksOffIndependentlyAndKeepsItsBurstFloor) {
+    AdaptivePacingEngine engine;
+    engine.setCustomMode(true);
+    engine.configureGroup(PacingGroup::Default, 4, 1, 25, 3);
+    constexpr auto docs = PacingGroup::GoogleDocs;
+    EXPECT_EQ(engine.uinputPacing(docs).post_delay_ms, 16u);
+    EXPECT_EQ(engine.uinputPacing(docs).gap_ms, 3u);
+    engine.observeAck(docs, 45000, 1000000);
+    EXPECT_EQ(engine.uinputPacing(docs).post_delay_ms, 20u);
+    EXPECT_GT(engine.uinputPacing(docs).gap_ms, 3u);
+    EXPECT_EQ(engine.uinputPacing(PacingGroup::Default).post_delay_ms, 4u);
+    EXPECT_EQ(engine.uinputPacing(PacingGroup::WebDraftJs).gap_ms, 8u);
+    for (int i = 0; i < 200; ++i) {
+        engine.observeAck(docs, 1000, 1100000 + i * 50000);
+    }
+    EXPECT_EQ(engine.uinputPacing(docs).post_delay_ms, 13u);
+    EXPECT_EQ(engine.uinputPacing(docs, 35000).post_delay_ms, 13u);
+    EXPECT_EQ(engine.uinputPacing(docs, 35000).gap_ms, 2u);
+    engine.onIncident(PacingGroup::Default, IncidentType::PacingStarvation, 12000000);
+    EXPECT_EQ(engine.uinputPacing(docs).post_delay_ms, 13u);
+}
+
+TEST_F(AdaptivePacingTest, GoogleDocsRepeatedStallsStayBounded) {
+    AdaptivePacingEngine engine;
+    constexpr auto docs = PacingGroup::GoogleDocs;
+    for (int i = 1; i <= 10; ++i) {
+        engine.observeAck(docs, 90000, i * 100000);
+        if (i == 1) EXPECT_EQ(engine.uinputPacing(docs).post_delay_ms, 20u);
+    }
+    EXPECT_EQ(engine.uinputPacing(docs).post_delay_ms, 35u);
+    EXPECT_EQ(engine.uinputPacing(docs).gap_ms, 10u);
+}
+
 TEST_F(AdaptivePacingTest, InitialMetricsAndFloors) {
     AdaptivePacingEngine engine;
     EXPECT_TRUE(engine.isEnabled());
