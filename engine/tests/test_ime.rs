@@ -1631,3 +1631,73 @@ fn free_marking_restores_english_mid_sentence_without_autocorrect() {
         );
     }
 }
+
+#[test]
+fn free_marking_preserves_english_d_sequences() {
+    let words = [
+        "embedded",
+        "Embedded",
+        "EMBEDDED",
+        "embeded",
+        "embeddedness",
+        "riddled",
+        "nodded",
+        "embedding",
+        "embeddings",
+        "padded",
+        "shredded",
+        "wedded",
+        "bedded",
+        "reddened",
+        "address",
+        "added",
+        "middle",
+        "sudden",
+        "daddy",
+        "decided",
+        "downloaded",
+        "divided",
+        "dreaded",
+    ];
+    for method in ["telex", "teip_vni"] {
+        for free in [true, false] {
+            for autocorrect in [true, false] {
+                let mut cfg = ClakConfig::default();
+                cfg.general.method = method.into();
+                cfg.spelling.free_marking = free;
+                cfg.spelling.autocorrect = autocorrect;
+                cfg.spelling.auto_restore_english = false;
+                for word in words {
+                    let mut ctx = ClakContext::new(Method::Telex);
+                    ctx.apply_config(&cfg);
+                    assert_eq!(
+                        type_into_document(&mut ctx, word),
+                        word,
+                        "{method} free={free} autocorrect={autocorrect}"
+                    );
+                }
+            }
+        }
+    }
+    for word in words {
+        assert_eq!(simulate_typing_fallback(word), word);
+    }
+}
+
+#[test]
+fn free_marking_initial_d_in_mixed_sentences() {
+    for method in ["telex", "teip_vni"] {
+        let mut cfg = ClakConfig::default();
+        cfg.general.method = method.into();
+        cfg.spelling.free_marking = true;
+        let mut ctx = ClakContext::new(Method::Telex);
+        ctx.apply_config(&cfg);
+        assert_eq!(
+            type_into_document(
+                &mut ctx,
+                "embedded ddaay dangd dawngd duwowcjd dduongwf padded ama anar amazon "
+            ),
+            "embedded đây đang đăng được đường padded âm ẩn amazon "
+        );
+    }
+}

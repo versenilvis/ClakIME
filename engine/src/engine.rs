@@ -11,7 +11,6 @@ pub(crate) struct Letter {
     pub(crate) from_w: bool,
     pub(crate) horn_propagated: bool,
     pub(crate) circ_toggled: bool,
-    pub(crate) d_toggled: bool,
     pub(crate) horn_toggled: bool,
 }
 
@@ -28,7 +27,6 @@ impl Letter {
             from_w: false,
             horn_propagated: false,
             circ_toggled: false,
-            d_toggled: false,
             horn_toggled: false,
         }
     }
@@ -127,8 +125,15 @@ fn last_d_index(ls: &[Letter]) -> Option<usize> {
     ls.iter()
         .rposition(|lt| lt.c == 'd' && !lt.is_vowel && !lt.is_dstroke)
 }
-fn last_dstroke_index(ls: &[Letter]) -> Option<usize> {
-    ls.iter().rposition(|lt| lt.is_dstroke)
+
+// Only an onset can take a delayed stroke. Adjacent dd also works in
+// consonant abbreviations (vcdd), but not after a vowel (embedded).
+fn telex_d_target(ls: &[Letter], free_marking: bool) -> Option<usize> {
+    let i = ls.iter().rposition(|l| l.c == 'd')?;
+    if i + 1 == ls.len() {
+        return (i == 0 || !ls[i - 1].is_vowel).then_some(i);
+    }
+    (free_marking && ls[..i].iter().all(|l| l.c.is_ascii_digit())).then_some(i)
 }
 
 fn is_valid_vietnamese_initial(initial: &[Letter], first_vowel: char, allow_foreign: bool) -> bool {
@@ -489,7 +494,7 @@ pub(crate) fn convert_telex_impl(
         }
     }
     let mut reverted = false;
-    for ch in remaining.chars() {
+    for (offset, ch) in remaining.char_indices() {
         let lc = ch.to_ascii_lowercase();
         let upper = ch.is_ascii_uppercase();
         if reverted {
@@ -502,22 +507,20 @@ pub(crate) fn convert_telex_impl(
         {
             continue;
         }
-        if lc == 'd' && (free_marking || ls.last().is_some_and(|l| l.c == 'd')) {
-            let any_d_toggled = ls.iter().any(|lt| lt.c == 'd' && lt.d_toggled);
-            if !any_d_toggled && last_dstroke_index(&ls).is_none() {
-                if let Some(di) = last_d_index(&ls) {
-                    ls[di].is_dstroke = true;
-                    if upper {
-                        ls[di].upper = true;
-                    }
+        if lc == 'd' {
+            if let Some(i) = telex_d_target(&ls, free_marking) {
+                if !ls[i].is_dstroke {
+                    ls[i].is_dstroke = true;
+                    ls[i].upper |= upper;
                     continue;
                 }
-            } else if last_dstroke_index(&ls).is_some() {
-                if let Some(di) = last_dstroke_index(&ls) {
-                    ls[di].is_dstroke = false;
-                    ls[di].d_toggled = true;
-                    reverted = true;
+                // dadd escapes đa to dad. A continuation such as daddy needs
+                // the original keys, while an adjacent ddd stays escaped as dd.
+                if i + 1 < ls.len() && offset + 1 < remaining.len() {
+                    return input.to_owned();
                 }
+                ls[i].is_dstroke = false;
+                reverted = true;
             }
         }
         if matches!(lc, 'a' | 'e' | 'o') {
