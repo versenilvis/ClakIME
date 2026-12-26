@@ -4,6 +4,8 @@
 #include "apps/steam.h"
 #include "apps/ide.h"
 #include "platform/log.h"
+#include "platform/text_utils.h"
+#include <functional>
 #include <algorithm>
 #include <cstdlib>
 
@@ -94,6 +96,7 @@ AdaptivePacingEngine::AdaptivePacingEngine(bool enabled)
 }
 
 void AdaptivePacingEngine::setEnabled(bool enabled) {
+    if (!enabled) resetEditor();
     enabled_ = enabled;
 }
 
@@ -189,6 +192,7 @@ void AdaptivePacingEngine::configureGroup(PacingGroup group, uint32_t floor_dela
         g.metrics.ceiling_post_ms == ceiling_delay_ms && g.metrics.ceiling_gap_ms == ceiling_gap_ms) {
         return;
     }
+    if (editor_.group == group) resetEditor();
     g.configured = true;
     g.metrics.floor_post_ms = floor_delay_ms;
     g.metrics.floor_gap_ms = floor_gap_ms;
@@ -244,6 +248,8 @@ void AdaptivePacingEngine::onIncident(PacingGroup group, IncidentType incident, 
     }
 
     auto& g = getGroup(group);
+    if (editor_.group == group) resetEditor();
+    g.cooldown_until_us = now_us + 4000000;
     if (incident == IncidentType::PacingStarvation) {
         g.timeout_backoff = std::min(3u, g.timeout_backoff + 1);
     }
@@ -456,6 +462,85 @@ void AdaptivePacingEngine::recordRtt(PacingGroup group, uint64_t rtt_us, uint64_
     }
 }
 
+// Keep one short-lived prediction, without retaining or logging the user's text.
+// The cursor is in Unicode characters, while word comparisons use UTF-8 bytes.
+void AdaptivePacingEngine::expectEdit(const std::string& text, size_t cursor, size_t erased,
+                                      const std::string& added, uint64_t now_us) {
+    if (!enabled_ || !erased || cursor < erased || added.empty() || added.size() > 128 ||
+        added.find_first_of(" \t\r\n") != std::string::npos) {
+        resetEditor();
+        return;
+    }
+    const auto word = utils::extractWordBeforeCursor(text, cursor);
+    if (word.size() > 128 || utils::utf8CharCount(word) < erased) return resetEditor();
+    auto expected = word;
+    utils::popUtf8Chars(expected, erased);
+    expected += added;
+    if (expected == word) return resetEditor();
+    editor_.duplicate_cursor = cursor + utils::utf8CharCount(added);
+    editor_.expected_cursor = editor_.duplicate_cursor - erased;
+    editor_.expected_hash = std::hash<std::string>{}(expected);
+    editor_.duplicate_hash = std::hash<std::string>{}(word + added);
+    editor_.last_edit_us = now_us;
+    editor_.pending = true;
+    editor_.confirmed_now = false;
+}
+
+apps::UinputPacing AdaptivePacingEngine::editorPacing(PacingGroup group, const std::string& text,
+                                                      size_t cursor, uint64_t now_us) {
+    auto result = uinputPacing(group);
+    if (editor_.group != group || (editor_.last_edit_us && now_us - editor_.last_edit_us > 2000000)) {
+        resetEditor();
+        editor_.group = group;
+    }
+    editor_.confirmed_now = false;
+    if (!enabled_ || isSimpleBackoffMode() || utils::clakGetEnv("CLAK_PINNED_DELAY_MS") ||
+        utils::clakGetEnv("CLAK_PINNED_GAP_MS") || utils::clakGetEnv("CLAK_FIXED_DELAY_MS")) {
+        resetEditor();
+        return result;
+    }
+    const auto& g = getGroup(group);
+    if (editor_.pending) {
+        editor_.pending = false;
+        const auto actual = std::hash<std::string>{}(utils::extractWordBeforeCursor(text, cursor));
+        if (cursor == editor_.duplicate_cursor && actual == editor_.duplicate_hash) {
+            // The insertion landed, but the original suffix is still present.
+            onIncident(group, IncidentType::SurroundingMismatch, now_us);
+            return uinputPacing(group);
+        }
+        if (cursor != editor_.expected_cursor || actual != editor_.expected_hash) {
+            // A stale snapshot, cursor movement or other external edit is inconclusive.
+            editor_.matches = editor_.multi_matches = 0;
+            return result;
+        }
+        editor_.confirmed_now = true;
+        if (now_us >= g.cooldown_until_us) {
+            // A single deletion gives no evidence about inter-key spacing.
+            if (editor_.duplicate_cursor - editor_.expected_cursor > 1) {
+                editor_.multi_matches = std::min(32u, editor_.multi_matches + 1);
+            }
+            editor_.matches = std::min(32u, editor_.matches + 1);
+        }
+    }
+
+    // A fast loopback alone never earns a reduction. A slow or jittery
+    // delivery invalidates the streak even when the text eventually matches.
+    if (!g.delivery_us || g.timeout_backoff || g.metrics.drift_compensation_ms ||
+        g.metrics.commit_delay_ms || g.delivery_us + 2 * g.deviation_us > 12000 ||
+        g.metrics.smoothed_rtt_ms >= 8) {
+        editor_.matches = editor_.multi_matches = 0;
+        return result;
+    }
+    const auto step = editor_.matches / 2;
+    if (result.post_delay_ms == g.metrics.floor_post_ms) {
+        result.post_delay_ms -= std::min(step, result.post_delay_ms / 2);
+    }
+    if (result.gap_ms == g.metrics.floor_gap_ms) {
+        result.gap_ms -= std::min(editor_.multi_matches / 2, result.gap_ms / 2);
+    }
+    return result;
+}
+
 size_t AdaptivePacingEngine::beginBurst(PacingGroup group, uint32_t count, uint32_t pre_ms,
                                         uint32_t post_ms, uint32_t gap_ms, uint32_t hold_us,
                                         uint64_t now_us) {
@@ -573,6 +658,7 @@ uint32_t AdaptivePacingEngine::calculatePreDelay(PacingGroup group, uint64_t las
     const auto& g = getGroup(group);
     const auto& m = g.metrics;
     uint64_t window_us = static_cast<uint64_t>(m.post_commit_window_ms) * 1000ULL;
+    if (editor_.group == group && editor_.confirmed_now && editor_.matches >= 2) return 0;
     if (now_us <= last_commit_time_us || (now_us - last_commit_time_us) < window_us) {
         if (isSimpleBackoffMode()) {
             return m.post_delay_ms;

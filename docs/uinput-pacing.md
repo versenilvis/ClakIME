@@ -28,6 +28,15 @@ Khi bật adaptive, Fcitx5 và IBus dùng chung [bộ điều tiết](../src/cor
 3. Clak giữ khoảng cách giữa các phím xóa và thời gian chờ tối thiểu trước phím chốt theo cấu hình của ứng dụng. Luồng phát chỉ gửi phím chốt khi đã nhận đủ phản hồi của các phím xóa. Frontend chặn phím chốt để nó không xóa thêm chữ.
 4. Hết hạn mà chưa nhận đủ phản hồi, Clak hủy lượt thay chữ và chuyển tiếp các phím đã gõ trong khi chờ. Clak không phát lại phím xóa bị mất phản hồi. Khi chuyển ô nhập, Clak bỏ hàng đợi của ô cũ để tránh chèn chữ nhầm chỗ.
 
+### Kiểm tra kết quả trong ô nhập
+
+Khi bật adaptive, Clak dùng mức trễ đã đặt làm điểm khởi đầu. Nếu ô nhập cung cấp văn bản quanh con trỏ, Clak dự đoán từ và vị trí con trỏ sau khi thay chữ. Ở lần gõ kế tiếp, Clak đối chiếu hai giá trị này trước khi quyết định giảm thời gian chờ. Bộ điều tiết chỉ giữ mã băm của các từ dự đoán và vị trí con trỏ trong bộ nhớ. Các giá trị này không được ghi vào log.
+
+- Cứ hai lần khớp, Clak có thể giảm thêm 1 ms thời gian chờ sau khi xóa. Khoảng cách giữa các phím Backspace chỉ giảm theo số lần xác nhận thay đúng từ hai ký tự trở lên. Mức giảm tối đa là một nửa giá trị khởi điểm, làm tròn xuống.
+- Khi ô nhập trả về dữ liệu cũ, con trỏ chuyển chỗ, phản hồi chậm hoặc có phím đang chờ gộp, Clak bỏ mức giảm. Nếu cả chữ cũ và chữ mới xuất hiện liền nhau đúng vị trí dự đoán khi thao tác xóa bị bỏ qua, Clak tăng thời gian chờ và ngừng tích lũy lần khớp trong 4 giây.
+- Chuyển ô nhập hoặc quá 2 giây kể từ lượt thay gần nhất sẽ xóa chuỗi khớp. Khi không đọc được nội dung, Clak giữ cơ chế điều tiết theo phản hồi phím và không giảm dưới mức khởi điểm.
+- Trong dòng `[BROWSER]`, `verified` đếm các lần khớp dùng để điều chỉnh độ trễ, tối đa 32 lần. `pre_ms`, `gap_ms` và `delay_ms` là các khoảng chờ thực tế đã chọn cho lượt phát phím.
+
 ### Thời hạn chờ
 
 Clak tính riêng thời gian dự kiến phát phím và phần dự phòng. Lúc đầu phần dự phòng là 250 ms. Sau đó mỗi nhóm ứng dụng tự điều chỉnh theo độ trễ và mức dao động của phản hồi, cộng thêm hai lần thời gian khứ hồi của phím chốt. Phần dự phòng tăng sau mỗi lần hết hạn và giảm dần sau khi nhận lại phản hồi. Thời hạn toàn lượt tối đa là 1 giây, hoặc 250 ms khi Fcitx5 xử lý vùng chọn. Đây là giới hạn an toàn. Khi đã nhận đủ phản hồi, Clak không đợi tới mốc này.

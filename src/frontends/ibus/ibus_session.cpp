@@ -269,6 +269,7 @@ void ClakIbusSession::finishUinputDeletion(uint64_t rtt_us) {
 }
 
 void ClakIbusSession::abortUinputDeletion(bool replay_keys) {
+    pacing_engine_.resetEditor();
     auto& device = uinput::UinputTool::instance();
     const size_t emitted = device.cancel_pending();
     const size_t received = currentBackspaceCount();
@@ -351,6 +352,7 @@ void ClakIbusSession::executeSessionCommands(const ClakSessionCommandList& list)
                     cmd.gap_ms, cmd.hold_us, platform::monotonicNowUs());
                 if (!uinput::UinputTool::instance().send_backspace(
                         cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us, window)) {
+                    pacing_engine_.resetEditor();
                     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + cmd.count * 2000ULL);
                     executeSessionCommands(clak_session_switch_to_forward_fallback(rust_session_, delay_us));
                     return;
@@ -506,8 +508,14 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
     const bool adaptive_enabled = !cfg || clak_config_get_adaptive_pacing(cfg);
     pacing_engine_.setEnabled(adaptive_enabled);
     pacing_engine_.setCustomMode(cfg && clak_config_get_pacing_preset(cfg) == 3);
+    const bool readable_edit = adaptive_enabled && deletion_mode == CLAK_DELETION_UINPUT &&
+        !is_address_bar && surr.isValid() && surr.cursor == surr.anchor &&
+        currentProfile()->allowsSurroundingText() && !ime::EditorContextDetector::looksLikeUrlAutofill(surr);
+    if (!readable_edit) pacing_engine_.resetEditor();
     if (adaptive_enabled) {
-        pacing = pacing_engine_.uinputPacing(pgroup);
+        pacing = readable_edit
+            ? pacing_engine_.editorPacing(pgroup, surr.text, surr.cursor, now_us)
+            : pacing_engine_.uinputPacing(pgroup);
     }
     if (is_browser && sym == platform::kSymBackSpace) {
         pacing = {config::kAddressBarPostDelayMs, 4};
@@ -557,6 +565,15 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
         return false;
     }
 
+    if (readable_edit) {
+        for (size_t i = 0; i < cmds.count; ++i) {
+            const auto& cmd = cmds.commands[i];
+            if (cmd.cmd_type == CLAK_CMD_EMIT_UINPUT_BACKSPACE && cmd.count > 1) {
+                const char* pending = clak_session_pending_commit(rust_session_);
+                pacing_engine_.expectEdit(surr.text, surr.cursor, cmd.count - 1, pending ? pending : "", now_us);
+            }
+        }
+    }
     uinput_group_ = pgroup;
     executeSessionCommands(cmds);
     return true;
@@ -653,6 +670,7 @@ gboolean ClakIbusSession::processKeyEvent(guint keyval, guint keycode, guint sta
             key_buffer_.push(key);
             return TRUE;
         }
+        pacing_engine_.resetEditor();
         auto cmds = clak_session_process_key(
             rust_session_, keyval, key.utf8.c_str(), has_ctrl_alt,
             nullptr, 0, 0, CLAK_DELETION_UINPUT, 0, 0, 0, 0, 0, 0, platform::monotonicNowUs());
@@ -691,6 +709,7 @@ void ClakIbusSession::focusIn() {
 }
 
 void ClakIbusSession::focusOut() {
+    pacing_engine_.resetEditor();
     if (uinput_active_) {
         abortUinputDeletion(false);
     }
@@ -704,6 +723,7 @@ void ClakIbusSession::focusOut() {
 }
 
 void ClakIbusSession::reset(bool force) {
+    if (force) pacing_engine_.resetEditor();
     if (force && uinput_active_) {
         abortUinputDeletion(false);
     }

@@ -612,3 +612,88 @@ TEST(EchoWindowTest, CongestionBlocksOnlyWorkerAndCancellationReleasesIt) {
     EXPECT_FALSE(last.get());
     EXPECT_FALSE(window.acknowledge());
 }
+
+namespace {
+constexpr auto web = PacingGroup::WebDraftJs;
+
+clak::apps::UinputPacing confirmEdit(AdaptivePacingEngine& engine, uint64_t now, bool multi = false) {
+    engine.editorPacing(web, "xin an", 6, now);
+    engine.expectEdit("xin an", 6, multi ? 2 : 1, multi ? "ẩn" : "m", now);
+    engine.beginBurst(web, multi ? 3 : 2, 0, 15, 12, 0, now);
+    engine.observeDeletionEcho(web, now + 1000);
+    if (multi) engine.observeDeletionEcho(web, now + 13000);
+    engine.observeAck(web, 700, now + 30000);
+    return engine.editorPacing(web, multi ? "xin ẩn" : "xin am", 6, now + 40000);
+}
+}
+
+TEST_F(AdaptivePacingTest, OnlyVerifiedEditsCanLowerConfiguredStartingValues) {
+    AdaptivePacingEngine engine;
+    engine.setCustomMode(true);
+    engine.configureGroup(web, 15, 12, 21, 12);
+    for (int i = 0; i < 30; ++i) engine.observeAck(web, 500, 1000 + i);
+    EXPECT_EQ(engine.editorPacing(web, "a", 1, 2000).post_delay_ms, 15u);
+    EXPECT_EQ(confirmEdit(engine, 100000).post_delay_ms, 15u);
+    const auto second = confirmEdit(engine, 200000);
+    EXPECT_EQ(second.post_delay_ms, 14u);
+    EXPECT_EQ(second.gap_ms, 12u);
+    EXPECT_EQ(engine.calculatePreDelay(web, 235000, 240000), 0u);
+    for (int i = 3; i < 36; ++i) confirmEdit(engine, i * 100000, true);
+    const auto warm = engine.editorPacing(web, "a", 1, 3600000);
+    EXPECT_EQ(warm.post_delay_ms, 8u);
+    EXPECT_EQ(warm.gap_ms, 6u);
+    EXPECT_EQ(engine.metrics(web).floor_post_ms, 15u);
+    EXPECT_EQ(engine.editorPacing(web, "a", 1, 6000000).post_delay_ms, 15u);
+}
+
+TEST_F(AdaptivePacingTest, StaleTextIsInconclusiveButMissedDeletionBacksOffImmediately) {
+    AdaptivePacingEngine engine;
+    engine.configureGroup(web, 15, 12, 21, 12);
+    confirmEdit(engine, 100000, true);
+    confirmEdit(engine, 200000, true);
+    engine.expectEdit("xin an", 6, 2, "ẩn", 300000);
+    EXPECT_EQ(engine.editorPacing(web, "xin an", 6, 320000).post_delay_ms, 15u);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+    engine.expectEdit("xin an", 6, 2, "ẩn", 400000);
+    EXPECT_EQ(engine.editorPacing(web, "xin anẩn", 8, 450000).post_delay_ms, 19u);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+    confirmEdit(engine, 500000);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+}
+
+TEST_F(AdaptivePacingTest, UnreliableDeliveryContextChangeAndFixedSettingsDiscardFeedback) {
+    AdaptivePacingEngine engine;
+    engine.configureGroup(web, 15, 12, 21, 12);
+    confirmEdit(engine, 100000);
+    confirmEdit(engine, 200000);
+    engine.editorPacing(PacingGroup::HeavyApp, "xin am", 6, 245000);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+    confirmEdit(engine, 300000);
+    confirmEdit(engine, 400000);
+    engine.beginBurst(web, 2, 0, 15, 12, 0, 500000);
+    engine.observeDeletionEcho(web, 560000);
+    EXPECT_EQ(engine.editorPacing(web, "xin am", 6, 570000).post_delay_ms, 15u);
+    engine.setEnabled(false);
+    EXPECT_EQ(confirmEdit(engine, 600000).post_delay_ms, 15u);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+}
+
+TEST_F(AdaptivePacingTest, InvalidPredictionsAndPinnedTimingNeverEnableReducedDelay) {
+    AdaptivePacingEngine engine;
+    engine.configureGroup(web, 15, 12, 21, 12);
+    confirmEdit(engine, 100000);
+    confirmEdit(engine, 200000);
+    engine.expectEdit("a", 1, 2, "â", 300000);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+    confirmEdit(engine, 400000);
+    confirmEdit(engine, 500000);
+    engine.expectEdit("a", 1, 1, "â b", 600000);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+    confirmEdit(engine, 700000);
+    confirmEdit(engine, 800000);
+    setenv("CLAK_PINNED_GAP_MS", "12", 1);
+    const auto result = engine.editorPacing(web, "xin am", 6, 900000);
+    unsetenv("CLAK_PINNED_GAP_MS");
+    EXPECT_EQ(result.post_delay_ms, 15u);
+    EXPECT_EQ(engine.verifiedEdits(), 0u);
+}

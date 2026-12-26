@@ -33,7 +33,7 @@ export component TabPacing inherits VerticalLayout {
 
     FieldRow {
         title: "Chế độ độ trễ";
-        subtitle: root.adaptive_pacing ? "Mức sàn độ trễ khởi điểm cho bộ tự điều chỉnh" : "Mức độ trễ cố định khi gõ phím";
+        subtitle: root.adaptive_pacing ? "Mức khởi điểm. Clak có thể giảm độ trễ khi xác nhận chữ đã thay đúng." : "Mức độ trễ cố định khi gõ phím";
         is-wide: root.is-wide;
         SegmentedSwitch {
             options: ["Nhanh", "Cân bằng", "An toàn", "Tùy biến"];

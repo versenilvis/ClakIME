@@ -375,6 +375,12 @@ bool ClakState::handleKey(const fcitx::Key& key) {
             4, 1, 25, 3);
     }
 
+    const bool readable_edit = adaptive_enabled && deletion_mode == CLAK_DELETION_UINPUT &&
+        has_surrounding && surr.isValid() && surr.anchor() == surr.cursor() &&
+        !flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
+        !is_address_bar && !has_autofill_selection && !ardia_direct && !draftjs_empty;
+    if (!readable_edit) pacing_engine_.resetEditor();
+
     if (fixed_override) {
         uint32_t f_delay = 10;
         try { f_delay = std::stoul(env_fixed_delay); } catch (...) {}
@@ -400,7 +406,9 @@ bool ClakState::handleKey(const fcitx::Key& key) {
             pacing.hold_us = learned.hold_us;
         }
     } else if (adaptive_enabled) {
-        pacing = pacing_engine_.uinputPacing(pgroup);
+        pacing = readable_edit
+            ? pacing_engine_.editorPacing(pgroup, surr.text(), surr.cursor(), now_us)
+            : pacing_engine_.uinputPacing(pgroup);
     } else if (modal_handler_.isModalEditor() || config::isTerminalApp(app)) {
         pacing = {cfg ? clak_config_get_terminal_delay_ms(cfg) : config::kTerminalPostDelayMs,
                   cfg ? clak_config_get_terminal_gap_ms(cfg) : config::kTerminalGapMs};
@@ -471,6 +479,10 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     bool emitted_uinput = false;
     for (size_t i = 0; i < cmds.count; ++i) {
         if (cmds.commands[i].cmd_type == CLAK_CMD_EMIT_UINPUT_BACKSPACE) {
+            if (readable_edit && cmds.commands[i].count > 1) {
+                pacing_engine_.expectEdit(surr.text(), surr.cursor(), cmds.commands[i].count - 1,
+                                          pendingCommitString(), now_us);
+            }
             emitted_uinput = true;
             break;
         }
@@ -492,7 +504,10 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                            " clear_completion=" + std::to_string(clear_completion) +
                            " selection=" + std::to_string(has_selection) +
                            " extra=" + std::to_string(autofill_extra) +
-                           " delay_ms=" + std::to_string(pacing.post_delay_ms));
+                           " delay_ms=" + std::to_string(pacing.post_delay_ms) +
+                           " gap_ms=" + std::to_string(pacing.gap_ms) +
+                           " pre_ms=" + std::to_string(pre_delay) +
+                           " verified=" + std::to_string(pacing_engine_.verifiedEdits()));
         }
         if (valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
             surr_cursor_underflow_count_++;
@@ -743,6 +758,8 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
             keyEvent.filterAndAccept();
             return;
         }
+        // Buffered input can change the pending replacement during replay.
+        pacing_engine_.resetEditor();
         size_t exp = expectedBackspaces();
         size_t cur = currentBackspaceCount();
         auto cmds = clak_session_process_key(

@@ -74,6 +74,14 @@ public:
     void observeDeletionEcho(PacingGroup group, uint64_t now_us);
     uint64_t burstTimeout(uint64_t cap_us) const;
 
+    // Feedback is scoped to the current input context, not the website.
+    apps::UinputPacing editorPacing(PacingGroup group, const std::string& text,
+                                   size_t cursor, uint64_t now_us);
+    void expectEdit(const std::string& text, size_t cursor, size_t erased,
+                    const std::string& added, uint64_t now_us);
+    uint32_t verifiedEdits() const { return editor_.matches; }
+    void resetEditor() { editor_ = {}; }
+
     // retrieval
     PacingMetrics metrics(PacingGroup group) const;
     apps::UinputPacing uinputPacing(PacingGroup group, uint64_t key_interval_us = 0) const;
@@ -114,10 +122,24 @@ private:
         uint64_t delivery_us{0};
         uint64_t deviation_us{0};
         unsigned timeout_backoff{0};
+        uint64_t cooldown_until_us{0};
     };
 
     GroupState& getGroup(PacingGroup group);
     const GroupState& getGroup(PacingGroup group) const;
+
+    struct EditorFeedback {
+        PacingGroup group{PacingGroup::Default};
+        uint32_t matches{0};
+        uint64_t last_edit_us{0};
+        uint32_t multi_matches{0};
+        bool pending{false};
+        bool confirmed_now{false};
+        size_t expected_cursor{0};
+        size_t expected_hash{0};
+        size_t duplicate_cursor{0};
+        size_t duplicate_hash{0};
+    } editor_;
 
     uint64_t burst_timeout_us_{0};
     uint64_t planned_echo_us_{0};

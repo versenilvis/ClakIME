@@ -67,6 +67,7 @@ void ClakState::flushCollisionStats() {
 }
 
 void ClakState::onFocusChanged() {
+    pacing_engine_.resetEditor();
     address_bar_hint_ = false;
     ardia_snapshot_ = {};
     if (uinput_active_) {
@@ -75,6 +76,7 @@ void ClakState::onFocusChanged() {
 }
 
 void ClakState::onDeactivate() {
+    pacing_engine_.resetEditor();
     address_bar_hint_ = false;
     ardia_snapshot_ = {};
     flushCollisionStats();
@@ -174,6 +176,7 @@ void ClakState::reset(bool force) {
     is_address_bar_fix_ = false;
     is_selection_deletion_ = false;
     if (force) {
+        pacing_engine_.resetEditor();
         last_uinput_finish_time_us_ = 0;
     }
     if (now_us > sentinel_grace_until_us_) {
@@ -349,6 +352,7 @@ void ClakState::observeTransactionLatency(uint64_t elapsed_us) {
 }
 
 void ClakState::abortUinputDeletion(bool replay_keys) {
+    pacing_engine_.resetEditor();
     auto& device = uinput::UinputTool::instance();
     const size_t emitted = device.cancel_pending();
     const size_t received = currentBackspaceCount();

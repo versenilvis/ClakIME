@@ -1747,6 +1747,44 @@ TEST_F(RegressionCorpusTest, test_regression_buffered_forward_key_batches_with_p
     EXPECT_EQ(ic.commits[0], "án ");
 }
 
+TEST_F(RegressionCorpusTest, EditorFeedbackRequiresVisibleReplacementsAcrossBrowserProfiles) {
+    for (const char* site : {"x.com", "tiktok.com"}) {
+        SCOPED_TRACE(site);
+        platform::setMockActiveWindow(platform::WindowInfo{"helium", site, 1234});
+        MockInputContext ic(instance_->inputContextManager(), "helium");
+        ime::ClakState state(engine_.get(), &ic);
+        std::vector<uint32_t> delays;
+        uinput::UinputTool::instance().setMockHandler([&](size_t, uint32_t post, uint32_t, uint32_t) {
+            delays.push_back(post);
+            return true;
+        });
+        std::string prefix;
+        for (unsigned i = 0; i < 4; ++i) {
+            ic.setSurrounding(prefix, 2*i, 2*i);
+            ic.typeChar('d', &state);
+            ic.setSurrounding(prefix + "d", 2*i+1, 2*i+1);
+            ic.typeChar('d', &state);
+            ASSERT_EQ(state.expectedBackspaces(), 2u);
+            ic.sendKey(FcitxKey_BackSpace, fcitx::KeyStates(), false, &state);
+            ic.sendKey(FcitxKey_BackSpace, fcitx::KeyStates(), false, &state);
+            ASSERT_FALSE(state.isDeleting());
+            ASSERT_FALSE(ic.commits.empty());
+            ASSERT_EQ(ic.commits.back(), "đ");
+            EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+            // The third replacement returns stale text. Revoke the reduction.
+            prefix += i == 2 ? "d" : "đ";
+            ic.setSurrounding(prefix, 2*i+1, 2*i+1);
+            ic.typeChar(' ', &state);
+            prefix += " ";
+        }
+        ASSERT_EQ(delays.size(), 4u);
+        EXPECT_EQ(delays[1], delays[0]);
+        EXPECT_LT(delays[2], delays[0]);
+        EXPECT_EQ(delays[3], delays[0]);
+        uinput::UinputTool::instance().clearMockHandler();
+    }
+}
+
 TEST_F(RegressionCorpusTest, test_regression_tiktok_uses_uinput_with_draftjs_pacing) {
     setenv("CLAK_ADAPTIVE", "1", 1);
     // tiktok comment box uses react contenteditable where surrounding text freezes at cursor 0

@@ -143,6 +143,7 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                     cmd.gap_ms, cmd.hold_us, fcitx::now(CLOCK_MONOTONIC));
                 if (!uinput::UinputTool::instance().send_backspace(
                         cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us, window)) {
+                    pacing_engine_.resetEditor();
                     utils::clakLog("ERROR: uinput send_backspace failed! app=" + appKey());
                     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + cmd.count * 2000ULL);
                     auto fallback_cmds = clak_session_switch_to_forward_fallback(rust_session_, delay_us);
