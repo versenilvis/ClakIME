@@ -305,26 +305,21 @@ impl ClakSession {
         // 1. handle keystroke while waiting for async uinput or fallback deletion
         if let SessionState::Deleting {
             expected_backspaces,
-            ref mut received_backspaces,
+            ref received_backspaces,
             ref pending_commit,
             reason,
-            fallback_seq,
             ..
         } = self.state
         {
-            // check if this is an incoming backspace (keycode 22 / XKB BackSpace 0xff08)
-            let is_backspace = sym == 22 || sym == 0xff08;
-            if is_backspace && reason == DeletionReason::Uinput {
-                *received_backspaces += 1;
-                if *received_backspaces >= expected_backspaces {
-                    let commit = pending_commit.clone();
-                    self.finish_deletion(&commit, fallback_seq);
-                }
-                return self.prepare_command_list();
-            }
-
-            // handle buffer overflow: finalize pending commit and replay to prevent key loss
+            // Only the frontend can identify injection echoes. A physical
+            // Backspace during a pending edit belongs in the replay queue.
+            // Never commit an unacknowledged uinput edit under queue pressure.
             if self.key_buffer.len() >= MAX_BUFFERED_KEYS {
+                if reason == DeletionReason::Uinput && *received_backspaces < expected_backspaces {
+                    self.abort_deletion(true);
+                    self.push_forward(sym);
+                    return self.prepare_command_list();
+                }
                 let commit = pending_commit.clone();
                 if !commit.is_empty() {
                     self.push_commit(&commit);
@@ -600,10 +595,14 @@ impl ClakSession {
         if let SessionState::Deleting {
             ref pending_commit,
             fallback_seq,
+            reason,
             ..
         } = self.state
         {
-            if timer_id == TIMER_SAFETY || timer_id == TIMER_COMMIT {
+            if timer_id == TIMER_SAFETY && reason == DeletionReason::Uinput {
+                return self.abort_deletion(true);
+            }
+            if timer_id == TIMER_COMMIT && reason == DeletionReason::ForwardBackspace {
                 let commit = pending_commit.clone();
                 self.finish_deletion(&commit, fallback_seq);
             }
@@ -617,6 +616,7 @@ impl ClakSession {
         self.reset(true);
         self.ctx.clear_edit_history();
         self.key_buffer = keys;
+        self.push_cancel_timer(TIMER_SAFETY);
         if replay_keys {
             // The text before the cursor is unknown after a partial deletion.
             self.flush_buffer_as_forwards();

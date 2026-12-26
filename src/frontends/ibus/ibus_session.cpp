@@ -346,8 +346,11 @@ void ClakIbusSession::executeSessionCommands(const ClakSessionCommandList& list)
                 break;
             }
             case CLAK_CMD_EMIT_UINPUT_BACKSPACE: {
+                const size_t window = pacing_engine_.beginBurst(
+                    uinput_group_, cmd.count, cmd.pre_delay_ms, cmd.post_delay_ms,
+                    cmd.gap_ms, cmd.hold_us, platform::monotonicNowUs());
                 if (!uinput::UinputTool::instance().send_backspace(
-                        cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us)) {
+                        cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us, window)) {
                     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + cmd.count * 2000ULL);
                     executeSessionCommands(clak_session_switch_to_forward_fallback(rust_session_, delay_us));
                     return;
@@ -357,7 +360,9 @@ void ClakIbusSession::executeSessionCommands(const ClakSessionCommandList& list)
                 break;
             }
             case CLAK_CMD_START_TIMER: {
-                uint64_t fire_us = platform::monotonicNowUs() + cmd.delay_us;
+                const auto delay = cmd.timer_id == CLAK_TIMER_SAFETY
+                    ? pacing_engine_.burstTimeout(cmd.delay_us) : cmd.delay_us;
+                uint64_t fire_us = platform::monotonicNowUs() + delay;
                 if (cmd.timer_id == CLAK_TIMER_SAFETY) {
                     safety_timer_ = timer_sched(fire_us, [this, fire_us]() {
                         safety_timer_.reset();
@@ -374,6 +379,7 @@ void ClakIbusSession::executeSessionCommands(const ClakSessionCommandList& list)
             }
             case CLAK_CMD_CANCEL_TIMER: {
                 if (cmd.timer_id == CLAK_TIMER_SAFETY) {
+                    if (uinput_active_ && safety_timer_) uinput::UinputTool::instance().cancel_pending();
                     uinput_active_ = false;
                     safety_timer_.reset();
                 }
@@ -609,8 +615,10 @@ gboolean ClakIbusSession::processKeyEvent(guint keyval, guint keycode, guint sta
         in_flight_sentinel_count_--;
         return TRUE;
     }
-    if (isDeleting() && expectedBackspaces() > 0 && is_clean_bs) {
+    if (isDeleting() && currentBackspaceCount() < expectedBackspaces() && is_clean_bs &&
+        uinput::UinputTool::instance().acknowledgeEcho()) {
         if (!clak_session_on_backspace_received(rust_session_)) {
+            pacing_engine_.observeDeletionEcho(uinput_group_, platform::monotonicNowUs());
             return FALSE;
         }
         uint64_t t0 = uinput::UinputTool::instance().consume_sentinel_emit_time_us();

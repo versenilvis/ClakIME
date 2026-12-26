@@ -1,3 +1,5 @@
+#include "platform/echo_window.h"
+#include <future>
 #include <gtest/gtest.h>
 #include <cstdlib>
 #include "ime/adaptive_pacing.h"
@@ -543,4 +545,70 @@ TEST(SimpleBackoffModeTest, SimpleBackoffModeUsesFixed13WithBackoffAndDecay) {
     EXPECT_EQ(engine.metrics(PacingGroup::Default).post_delay_ms, 29u);
     EXPECT_EQ(engine.metrics(PacingGroup::Default).gap_ms, 3u);
     unsetenv("CLAK_SIMPLE_BACKOFF");
+}
+
+TEST_F(AdaptivePacingTest, BurstDeadlineIncludesRequestedDelaysAndRespectsCap) {
+    AdaptivePacingEngine engine;
+    const auto group = PacingGroup::Claude;
+    EXPECT_EQ(engine.beginBurst(group, 5, 8, 16, 3, 500, 1000000), 2u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 285000u);
+    EXPECT_EQ(engine.burstTimeout(250000), 250000u);
+    for (auto t : {1009000, 1012500, 1016000, 1019500}) engine.observeDeletionEcho(group, t);
+    EXPECT_EQ(engine.beginBurst(group, 2, 0, 16, 0, 0, 1200000), 4u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 136000u);
+}
+
+TEST_F(AdaptivePacingTest, SlowEchoLimitsOutstandingKeysOnlyInItsGroup) {
+    AdaptivePacingEngine engine;
+    const auto group = PacingGroup::GoogleDocs;
+    engine.beginBurst(group, 3, 0, 16, 3, 0, 1000000);
+    engine.observeDeletionEcho(group, 1002000);
+    engine.observeDeletionEcho(group, 1103000);
+    EXPECT_EQ(engine.beginBurst(group, 2, 0, 16, 0, 0, 1200000), 1u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 316000u);
+    EXPECT_EQ(engine.beginBurst(PacingGroup::Claude, 2, 0, 16, 0, 0, 1300000), 2u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 266000u);
+}
+
+TEST_F(AdaptivePacingTest, TimeoutBacksOffUntilSuccessfulAckAndDisabledKeepsFixedTimeout) {
+    AdaptivePacingEngine engine;
+    const auto group = PacingGroup::Default;
+    for (int i = 0; i < 5; ++i) engine.onIncident(group, IncidentType::PacingStarvation, 1000000+i);
+    EXPECT_EQ(engine.beginBurst(group, 2, 0, 8, 0, 0, 2000000), 1u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 1000000u);
+    for (int i = 0; i < 3; ++i) engine.observeAck(group, 1000, 3000000+i);
+    EXPECT_EQ(engine.beginBurst(group, 2, 0, 8, 0, 0, 4000000), 2u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 258000u);
+    engine.setEnabled(false);
+    EXPECT_EQ(engine.beginBurst(group, 2, 0, 8, 0, 0, 5000000), 0u);
+    EXPECT_EQ(engine.burstTimeout(1000000), 1000000u);
+}
+
+TEST(EchoWindowTest, SentinelNeedsAllEchoesAndExtraBackspacesAreNotAcknowledged) {
+    using namespace std::chrono_literals;
+    clak::uinput::EchoWindow window(4);
+    EXPECT_FALSE(window.acknowledge());
+    ASSERT_TRUE(window.waitForSlot(0, false));
+    ASSERT_TRUE(window.waitForSlot(1, false));
+    ASSERT_TRUE(window.acknowledge());
+    auto ready = std::async(std::launch::async, [&] { return window.waitForSlot(2, true); });
+    EXPECT_EQ(ready.wait_for(10ms), std::future_status::timeout);
+    ASSERT_TRUE(window.acknowledge());
+    EXPECT_TRUE(ready.get());
+    EXPECT_TRUE(window.acknowledge());
+    EXPECT_FALSE(window.acknowledge());
+}
+
+TEST(EchoWindowTest, CongestionBlocksOnlyWorkerAndCancellationReleasesIt) {
+    using namespace std::chrono_literals;
+    clak::uinput::EchoWindow window(1);
+    ASSERT_TRUE(window.waitForSlot(0, false));
+    auto second = std::async(std::launch::async, [&] { return window.waitForSlot(1, false); });
+    EXPECT_EQ(second.wait_for(10ms), std::future_status::timeout);
+    window.acknowledge();
+    ASSERT_TRUE(second.get());
+    auto last = std::async(std::launch::async, [&] { return window.waitForSlot(2, true); });
+    window.cancel();
+    EXPECT_FALSE(last.get());
+    EXPECT_FALSE(window.acknowledge());
 }

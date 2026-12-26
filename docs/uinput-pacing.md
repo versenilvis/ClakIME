@@ -1,8 +1,8 @@
 # Module Bộ phát Phím ảo và Nhịp thời gian (Uinput & Pacing)
 
-Thư mục: [src/uinput/](../src/uinput/)
+Thư mục: [src/core/platform/](../src/core/platform/)
 
-File chính: [uinput.h](../src/uinput/uinput.h), [uinput.cpp](../src/uinput/uinput.cpp)
+File chính: [uinput.h](../src/core/platform/uinput.h), [uinput.cpp](../src/core/platform/uinput.cpp)
 
 Module Uinput cung cấp khả năng phát các sự kiện phím mức nhân Linux (kernel input event) trực tiếp thông qua thiết bị `/dev/uinput`. Đây là cứu cánh quan trọng nhất để vượt qua các hạn chế và lỗi của giao thức Wayland text-input trên nhiều ứng dụng phức tạp.
 
@@ -21,49 +21,20 @@ Trong `init_direct_uinput()`:
 
 ## 2. Kỹ thuật Điều tiết Nhịp (Pacing)
 
-Khi phát liên tiếp nhiều phím BackSpace qua Uinput, nếu gửi ồ ạt trong cùng một micro-giây, luồng xử lý giao diện của trình duyệt (layout thread) hoặc Terminal buffer sẽ không kịp cập nhật, dẫn đến hiện tượng trượt phím, sót ký tự hoặc đảo lộn vị trí con trỏ.
+Khi bật adaptive, Fcitx5 và IBus dùng chung [bộ điều tiết](../src/core/ime/adaptive_pacing.cpp) và [cơ chế chờ phản hồi](../src/core/platform/echo_window.h) cho cả uinput và XTest. Clak vẫn gõ trực tiếp. Không có preedit.
 
-Clak giải quyết vấn đề này bằng mô hình Pacing bất đồng bộ trên một worker thread tách biệt (`std::thread(...).detach()`):
+1. Mỗi ô nhập xử lý một lượt thay chữ tại một thời điểm. Các phím gõ tiếp được giữ theo thứ tự. Khi có thể, engine gộp các thay đổi lên phần chữ đang chờ chèn.
+2. Luồng phát phím xóa cho phép tối đa hai phím chưa nhận phản hồi lúc bắt đầu. Khi phản hồi nhanh, giới hạn tăng lên bốn. Khi phản hồi chậm hoặc lượt trước bị quá hạn, giới hạn giảm xuống một. Luồng nhận phím không chờ phản hồi.
+3. Clak giữ khoảng cách giữa các phím xóa và thời gian chờ tối thiểu trước phím chốt theo cấu hình của ứng dụng. Luồng phát chỉ gửi phím chốt khi đã nhận đủ phản hồi của các phím xóa. Frontend chặn phím chốt để nó không xóa thêm chữ.
+4. Hết hạn mà chưa nhận đủ phản hồi, Clak hủy lượt thay chữ và chuyển tiếp các phím đã gõ trong khi chờ. Clak không phát lại phím xóa bị mất phản hồi. Khi chuyển ô nhập, Clak bỏ hàng đợi của ô cũ để tránh chèn chữ nhầm chỗ.
 
-```cpp
-bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uint32_t pre_delay_ms, uint32_t gap_ms) {
-    std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms]() {
-        std::lock_guard<std::mutex> lock(uinput_mutex_);
+### Thời hạn chờ
 
-        // 1. Phát các phím xóa thật
-        for (size_t i = 0; i < count - 1; ++i) {
-            emit_bs();
-            if (gap_ms > 0 && i + 1 < count - 1) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
-            }
-        }
+Clak tính riêng thời gian dự kiến phát phím và phần dự phòng. Lúc đầu phần dự phòng là 250 ms. Sau đó mỗi nhóm ứng dụng tự điều chỉnh theo độ trễ và mức dao động của phản hồi, cộng thêm hai lần thời gian khứ hồi của phím chốt. Phần dự phòng tăng sau mỗi lần hết hạn và giảm dần sau khi nhận lại phản hồi. Thời hạn toàn lượt tối đa là 1 giây, hoặc 250 ms khi Fcitx5 xử lý vùng chọn. Đây là giới hạn an toàn. Khi đã nhận đủ phản hồi, Clak không đợi tới mốc này.
 
-        // 2. Chờ ứng dụng xóa xong trước khi phát phím chốt
-        if (post_delay_ms > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(post_delay_ms));
-        }
+Nhóm Claude và Google Docs học riêng. Thanh địa chỉ vẫn ưu tiên cấu hình dành cho gợi ý tự động. Tắt adaptive hoặc dùng chế độ `CLAK_SIMPLE_BACKOFF` sẽ giữ cách phát theo thời gian cố định cho từng lượt.
 
-        // 3. Phát phím chốt (sentinel)
-        emit_bs();
-    }).detach();
-
-    return true;
-}
-```
-
-### Các thông số Pacing
-
-1. `gap_ms` (Khoảng cách giữa các phím xóa thật):
-    - Mặc định: `2ms`.
-    - Giúp ứng dụng nhận diện và xóa từng ký tự một cách ổn định theo chu kỳ đồng hồ.
-2. `post_delay_ms` (Khoảng chờ trước phím chốt):
-   - Mặc định cho ứng dụng thông thường (Gecko, chèn giữa chữ trên Web): `2ms`
-   - Trên `claude.ai`, ô chat và tìm kiếm dùng `Claude-Uinput` từ lần thay chữ đầu tiên. Nhóm `Claude` có cùng mức khởi điểm và giới hạn với `GoogleDocs`, nhưng điều chỉnh độc lập. Thanh địa chỉ và thiết lập riêng của ứng dụng vẫn được ưu tiên. Clak gõ trực tiếp, không dùng preedit.
-   - Khi bật adaptive, Google Docs, Sheets và Slides dùng chung nhóm riêng `GoogleDocs`. Thời gian chờ bắt đầu ở 16 ms và dao động từ 13 đến 35 ms. Khoảng cách giữa các phím Backspace bắt đầu ở 3 ms và dao động từ 2 đến 10 ms. Phản hồi phím chốt chỉ cho biết thời gian xử lý phím. Clak chưa xác minh được chữ trên Canvas.
-   - Terminal Native (Kitty, Ghostty, Alacritty) và Họ VSCode (Antigravity IDE, VSCode, Cursor, Windsurf, VSCodium): `15ms` (`kTerminalPostDelayMs`) và `gap_ms = 4ms` (`kTerminalGapMs`). Mức nhịp này đảm bảo đồng bộ hoàn hảo cho cả terminal thuần Wayland FIFO như Kitty, terminal nền GTK4/GDK event loop như Ghostty, lẫn terminal tích hợp `xterm.js` trong họ VSCode, tránh hiện tượng commit bị chen vào giữa các phím backspace
-   - Riêng trường hợp Address Bar có gợi ý tự động (autofill popup): `20ms` (`kAddressBarPostDelayMs`). Mức delay 20ms này là bắt buộc để trình duyệt (Chromium/Gecko) có đủ thời gian đóng popup gợi ý và tính toán lại con trỏ, ngăn ngừa triệt để lỗi nuốt phím và lỗi nhân đôi `dd -> dđ`
-3. Không làm block Event Loop của Fcitx5:
-   - Toàn bộ quá trình phát phím và chờ đợi diễn ra trên luồng tách biệt, do đó Fcitx5 không bao giờ bị đứng hình hay khựng giao diện
+Phản hồi chỉ xác nhận phím đã quay lại frontend. Clak không đọc được nội dung cuối cùng trên các ô vẽ bằng Canvas. Backspace vật lý và phím do uinput phát có thể trùng mã, nên vẫn có khả năng nhầm khi cả hai tới cùng lúc.
 
 ---
 

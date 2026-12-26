@@ -634,8 +634,10 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
         keyEvent.filterAndAccept();
         return;
     }
-    if (isDeleting() && expectedBackspaces() > 0 && is_clean_backspace) {
+    if (isDeleting() && currentBackspaceCount() < expectedBackspaces() && is_clean_backspace &&
+        uinput::UinputTool::instance().acknowledgeEcho()) {
         if (!clak_session_on_backspace_received(rust_session_)) {
+            pacing_engine_.observeDeletionEcho(uinput_group_, fcitx::now(CLOCK_MONOTONIC));
             return;
         }
         keyEvent.filterAndAccept();

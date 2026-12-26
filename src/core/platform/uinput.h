@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <memory>
+#include "echo_window.h"
 #include <atomic>
 #include <ctime>
 #include <functional>
@@ -34,7 +36,7 @@ public:
 
     static UinputTool& instance();
 
-    bool send_backspace(size_t count, uint32_t post_delay_ms = 0, uint32_t pre_delay_ms = 0, uint32_t gap_ms = 0, uint32_t hold_us = config::kDefaultUinputHoldUs);
+    bool send_backspace(size_t count, uint32_t post_delay_ms = 0, uint32_t pre_delay_ms = 0, uint32_t gap_ms = 0, uint32_t hold_us = config::kDefaultUinputHoldUs, size_t window = 0);
     bool send_select(size_t count);
     ShiftModifierState getShiftModifierState() const;
     bool isPhysicalShiftPressed() const;
@@ -43,8 +45,14 @@ public:
         return sentinel_emit_time_us_.exchange(0, std::memory_order_acq_rel);
     }
 
+    // Called on the input thread. Never take the device write lock here.
+    bool acknowledgeEcho() {
+        return !window_ || window_->acknowledge();
+    }
+
     size_t cancel_pending() noexcept {
         std::lock_guard<std::mutex> lock(backspace_batch_mutex_);
+        if (window_) window_->cancel();
         ++active_batch_id_;
         return std::exchange(emitted_in_batch_, 0);
     }
@@ -75,6 +83,7 @@ private:
     std::mutex uinput_mutex_;
     std::atomic<uint64_t> sentinel_emit_time_us_{0};
     std::mutex backspace_batch_mutex_;
+    std::shared_ptr<EchoWindow> window_;
     uint64_t active_batch_id_{0};
     size_t emitted_in_batch_{0};
     void* xcb_lib_{nullptr};

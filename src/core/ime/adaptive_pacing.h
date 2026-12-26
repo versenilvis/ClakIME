@@ -68,6 +68,12 @@ public:
     void recordRtt(PacingGroup group, uint64_t rtt_us, uint64_t key_interval_us = 0);
     void observeAck(PacingGroup group, uint64_t rtt_us, uint64_t now_us);
 
+    // One outstanding replacement per input context. Count includes the sentinel.
+    size_t beginBurst(PacingGroup group, uint32_t count, uint32_t pre_ms, uint32_t post_ms,
+                      uint32_t gap_ms, uint32_t hold_us, uint64_t now_us);
+    void observeDeletionEcho(PacingGroup group, uint64_t now_us);
+    uint64_t burstTimeout(uint64_t cap_us) const;
+
     // retrieval
     PacingMetrics metrics(PacingGroup group) const;
     apps::UinputPacing uinputPacing(PacingGroup group, uint64_t key_interval_us = 0) const;
@@ -105,11 +111,19 @@ private:
         std::deque<uint32_t> rtt_samples;
         uint64_t last_key_interval_us{0};
         bool configured{false};
+        uint64_t delivery_us{0};
+        uint64_t deviation_us{0};
+        unsigned timeout_backoff{0};
     };
 
     GroupState& getGroup(PacingGroup group);
     const GroupState& getGroup(PacingGroup group) const;
 
+    uint64_t burst_timeout_us_{0};
+    uint64_t planned_echo_us_{0};
+    uint64_t echo_spacing_us_{0};
+    uint32_t remaining_echoes_{0};
+    uint64_t worst_lag_us_{0};
     bool enabled_{true};
     bool custom_mode_{false};
     GroupState web_draftjs_;

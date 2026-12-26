@@ -176,7 +176,7 @@ fn test_session_uinput_buffering_and_sentinel_recovery() {
 }
 
 #[test]
-fn test_session_buffer_overflow_finalizes_commit() {
+fn test_session_overflow_forwards_keys_without_unverified_commit() {
     let mut session = ClakSession::new(Method::Telex);
 
     // type 'u'
@@ -256,7 +256,10 @@ fn test_session_buffer_overflow_finalizes_commit() {
         1010,
     );
     // commit 'ư' + 2 cancel timers + 32 'a' forwards + 1 'z' forward
-    assert_eq!(overflow_list.count, 1 + 2 + MAX_BUFFERED_KEYS + 1);
+    assert_eq!(overflow_list.count, MAX_BUFFERED_KEYS + 2);
+    let commands =
+        unsafe { std::slice::from_raw_parts(overflow_list.commands, overflow_list.count) };
+    assert!(commands.iter().all(|cmd| cmd.cmd_type != CMD_COMMIT_STRING));
     assert!(!session.is_deleting());
     assert_eq!(session.buffered_keys_count(), 0);
 }
@@ -365,4 +368,56 @@ fn test_session_batch_absorption_during_replay() {
             .unwrap();
         assert_eq!(s, "ương");
     }
+}
+
+#[test]
+fn physical_backspace_does_not_confirm_an_injection_or_bypass_timeout() {
+    let mut session = ClakSession::new(Method::Telex);
+    for key in ['d', 'd'] {
+        session.process_key(
+            key as u32,
+            "d",
+            false,
+            None,
+            0,
+            0,
+            DELETION_UINPUT,
+            0,
+            10,
+            0,
+            2,
+            0,
+            250000,
+            1,
+        );
+    }
+    assert!(session.is_deleting());
+    assert!(!session.on_backspace_received());
+    session.process_key(
+        0xff08,
+        "",
+        false,
+        None,
+        0,
+        0,
+        DELETION_UINPUT,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+    );
+    assert_eq!(session.buffered_keys_count(), 1);
+    assert_eq!(session.on_timer_fired(TIMER_COMMIT, 3).count, 0);
+    let result = session.on_timer_fired(TIMER_SAFETY, 250001);
+    assert_eq!(result.count, 2);
+    unsafe {
+        assert_eq!((*result.commands).cmd_type, CMD_CANCEL_TIMER);
+        assert_eq!((*result.commands.add(1)).cmd_type, CMD_FORWARD_KEY);
+        assert_eq!((*result.commands.add(1)).sym, 0xff08);
+    }
+    assert!(!session.is_deleting());
+    assert_eq!(session.on_sentinel_received(260000).count, 0);
 }

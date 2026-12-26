@@ -244,6 +244,9 @@ void AdaptivePacingEngine::onIncident(PacingGroup group, IncidentType incident, 
     }
 
     auto& g = getGroup(group);
+    if (incident == IncidentType::PacingStarvation) {
+        g.timeout_backoff = std::min(3u, g.timeout_backoff + 1);
+    }
 
     // purge incidents outside sliding window
     while (!g.incident_timestamps_us.empty() &&
@@ -453,8 +456,58 @@ void AdaptivePacingEngine::recordRtt(PacingGroup group, uint64_t rtt_us, uint64_
     }
 }
 
+size_t AdaptivePacingEngine::beginBurst(PacingGroup group, uint32_t count, uint32_t pre_ms,
+                                        uint32_t post_ms, uint32_t gap_ms, uint32_t hold_us,
+                                        uint64_t now_us) {
+    remaining_echoes_ = 0;
+    burst_timeout_us_ = 0;
+    if (!enabled_ || isSimpleBackoffMode() || count < 2) return 0;
+
+    const auto& g = getGroup(group);
+    remaining_echoes_ = count - 1;
+    planned_echo_us_ = now_us + pre_ms * 1000ULL;
+    echo_spacing_us_ = gap_ms * 1000ULL + hold_us;
+    worst_lag_us_ = 0;
+
+    // Budget the requested injection time separately from compositor lag.
+    // Start conservatively, then track the slowest echo and its variation.
+    const uint64_t planned = (pre_ms + uint64_t{post_ms}) * 1000 +
+                             (count - 2) * echo_spacing_us_ + hold_us;
+    const uint64_t rtt = g.metrics.smoothed_rtt_ms * 1000ULL;
+    const uint64_t slack = g.delivery_us == 0 ? 250000 :
+        std::clamp<uint64_t>(g.delivery_us + 4 * g.deviation_us + 2 * rtt, 120000, 800000);
+    burst_timeout_us_ = planned + (slack << g.timeout_backoff);
+    if (g.timeout_backoff || rtt >= 20000 || g.delivery_us > 25000) return 1;
+    return g.delivery_us && g.delivery_us < 6000 && rtt < 6000 ? 4 : 2;
+}
+
+void AdaptivePacingEngine::observeDeletionEcho(PacingGroup group, uint64_t now_us) {
+    if (!remaining_echoes_) return;
+    if (now_us > planned_echo_us_) {
+        worst_lag_us_ = std::max(worst_lag_us_, now_us - planned_echo_us_);
+    }
+    planned_echo_us_ += echo_spacing_us_;
+    if (--remaining_echoes_) return;
+    auto& g = getGroup(group);
+    const auto sample = std::clamp<uint64_t>(worst_lag_us_, 1, config::kSafetyTimeoutUs);
+    if (!g.delivery_us) {
+        g.delivery_us = sample;
+        g.deviation_us = sample / 2;
+    } else {
+        const auto diff = std::max(sample, g.delivery_us) - std::min(sample, g.delivery_us);
+        g.deviation_us = (3 * g.deviation_us + diff) / 4;
+        g.delivery_us = (7 * g.delivery_us + sample) / 8;
+    }
+}
+
+uint64_t AdaptivePacingEngine::burstTimeout(uint64_t cap_us) const {
+    return burst_timeout_us_ ? std::min(cap_us, burst_timeout_us_) : cap_us;
+}
+
 void AdaptivePacingEngine::observeAck(PacingGroup group, uint64_t rtt_us, uint64_t now_us) {
     if (rtt_us == 0) return;
+    auto& g = getGroup(group);
+    if (g.timeout_backoff) --g.timeout_backoff;
     const auto previous = metrics(group);
     const auto slow_ack_us = std::max<uint64_t>(20000, (uint64_t{previous.post_delay_ms} + 4) * 1000);
     recordRtt(group, rtt_us);

@@ -1000,6 +1000,26 @@ TEST_F(ClakStateTest, PropertyTest_BatchReplayMatchesSequentialReference) {
     EXPECT_GE(reduction_pct, 40.0);
 }
 
+TEST_F(ClakStateTest, FocusChangeAbortsAfterPartialEchoAndDiscardsQueuedText) {
+    platform::setMockActiveWindow(platform::WindowInfo{"zen", "Zen Browser", 1234});
+    MockInputContext ic(instance_->inputContextManager(), "zen");
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("", 0, 0);
+    ic.typeString("dd", &state);
+    ASSERT_TRUE(state.isDeleting());
+    ASSERT_EQ(state.expectedBackspaces(), 2u);
+    ic.sendCleanBackspace(&state);
+    ic.typeString("aay", &state);
+    ASSERT_EQ(state.bufferedKeysCount(), 3u);
+    const auto commits = ic.commits.size();
+    state.onFocusChanged();
+    EXPECT_FALSE(state.isDeleting());
+    EXPECT_EQ(state.safetyTimerTime(), 0u);
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_EQ(ic.commits.size(), commits);
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+}
+
 TEST_F(ClakStateTest, GivenQueueFull_WhenOverflowOccurs_ForwardsKeysDirectly) {
     platform::setMockActiveWindow(platform::WindowInfo{"kitty", "kitty", 1234});
     MockInputContext ic(instance_->inputContextManager(), "kitty");
@@ -1022,7 +1042,9 @@ TEST_F(ClakStateTest, GivenQueueFull_WhenOverflowOccurs_ForwardsKeysDirectly) {
 
     // subsequent key must trigger flush of buffered keys first, then forward new key
     size_t prev_forwarded = ic.forwarded_keys.size();
+    const auto commits = ic.commits.size();
     ic.typeChar('z', &state);
+    EXPECT_EQ(ic.commits.size(), commits);
     EXPECT_GT(ic.forwarded_keys.size(), prev_forwarded);
     EXPECT_EQ(ic.forwarded_keys.size(), config::kMaxBufferedKeys + 1);
     EXPECT_EQ(ic.forwarded_keys[0].sym(), 'a');

@@ -46,6 +46,7 @@ UinputTool::UinputTool() {
 }
 
 UinputTool::~UinputTool() {
+    cancel_pending();
     {
         std::lock_guard<std::mutex> lock(uinput_mutex_);
         if (direct_fd_ >= 0) {
@@ -118,7 +119,7 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
     }
 
     // synchronous fast path when zero pre-delay and single backspace, or zero delays
-    if (pre_delay_ms == 0 && (count == 1 || (post_delay_ms == 0 && gap_ms == 0))) {
+    if (pre_delay_ms == 0 && (count == 1 || (!window_ && post_delay_ms == 0 && gap_ms == 0))) {
         std::lock_guard<std::mutex> lock(uinput_mutex_);
         if (direct_fd_ < 0) return false;
 
@@ -167,7 +168,7 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
     const uint64_t batch_id = active_batch_id_;
     uint64_t dispatch_start_us = monotonic_now_us();
 
-    std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms, hold_us, batch_id, dispatch_start_us]() {
+    std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms, hold_us, batch_id, dispatch_start_us, window = window_]() {
         auto is_cancelled = [this, batch_id, dispatch_start_us]() -> bool {
             if (active_batch_id_ != batch_id) {
                 return true;
@@ -224,7 +225,7 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
         };
 
         // send deletion backspaces before the sentinel
-        if (gap_ms == 0 && hold_us == 0 && count > 1) {
+        if (!window && gap_ms == 0 && hold_us == 0 && count > 1) {
             std::lock_guard<std::mutex> batch_lock(backspace_batch_mutex_);
             if (is_cancelled()) return;
             std::lock_guard<std::mutex> lock(uinput_mutex_);
@@ -245,6 +246,7 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
             }
         } else {
             for (size_t i = 0; i < count - 1; ++i) {
+                if (window && !window->waitForSlot(i, false)) return;
                 if (!emit_bs(false)) return;
                 if (gap_ms > 0 && i + 1 < count - 1) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
@@ -257,6 +259,7 @@ bool UinputTool::send_backspace_direct(size_t count, uint32_t post_delay_ms, uin
             std::this_thread::sleep_for(std::chrono::milliseconds(post_delay_ms));
         }
 
+        if (window && !window->waitForSlot(count - 1, true)) return;
         emit_bs(true);
     }).detach();
 
@@ -383,7 +386,7 @@ bool UinputTool::send_backspace_xtest(size_t count, uint32_t post_delay_ms, uint
     auto* conn = reinterpret_cast<xcb_connection_t*>(xcb_conn_);
 
     // synchronous fast path when zero pre-delay and single backspace, or zero delays
-    if (pre_delay_ms == 0 && (count == 1 || (post_delay_ms == 0 && gap_ms == 0))) {
+    if (pre_delay_ms == 0 && (count == 1 || (!window_ && post_delay_ms == 0 && gap_ms == 0))) {
         std::lock_guard<std::mutex> lock(xtest_mutex_);
         for (size_t i = 0; i < count; ++i) {
             if (i + 1 == count) {
@@ -401,7 +404,7 @@ bool UinputTool::send_backspace_xtest(size_t count, uint32_t post_delay_ms, uint
     const uint64_t batch_id = active_batch_id_;
     const uint64_t dispatch_start_us = monotonic_now_us();
     std::thread([this, count, post_delay_ms, pre_delay_ms, gap_ms, fake_fn, flush_fn, conn,
-                 batch_id, dispatch_start_us]() {
+                 batch_id, dispatch_start_us, window = window_]() {
         if (pre_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(pre_delay_ms));
         }
@@ -424,6 +427,7 @@ bool UinputTool::send_backspace_xtest(size_t count, uint32_t post_delay_ms, uint
         };
 
         for (size_t i = 0; i < count - 1; ++i) {
+            if (window && !window->waitForSlot(i, false)) return;
             if (!emit_bs(false)) return;
             if (gap_ms > 0 && i + 1 < count - 1) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
@@ -434,6 +438,7 @@ bool UinputTool::send_backspace_xtest(size_t count, uint32_t post_delay_ms, uint
             std::this_thread::sleep_for(std::chrono::milliseconds(post_delay_ms));
         }
 
+        if (window && !window->waitForSlot(count - 1, true)) return;
         emit_bs(true);
     }).detach();
 
@@ -590,12 +595,15 @@ bool UinputTool::send_select(size_t count) {
     return send_select_xtest(count);
 }
 
-bool UinputTool::send_backspace(size_t count, uint32_t post_delay_ms, uint32_t pre_delay_ms, uint32_t gap_ms, uint32_t hold_us) {
+bool UinputTool::send_backspace(size_t count, uint32_t post_delay_ms, uint32_t pre_delay_ms, uint32_t gap_ms, uint32_t hold_us, size_t window) {
     std::lock_guard<std::mutex> batch_lock(backspace_batch_mutex_);
+    if (window_) window_->cancel();
+    window_ = window && count > 1 ? std::make_shared<EchoWindow>(window) : nullptr;
     ++active_batch_id_;
     emitted_in_batch_ = 0;
     sentinel_emit_time_us_.store(0, std::memory_order_relaxed);
     if (mock_handler_) {
+        window_.reset();
         return mock_handler_(count, post_delay_ms, pre_delay_ms, gap_ms, hold_us);
     }
     if (direct_fd_ < 0) {

@@ -138,8 +138,11 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                 break;
             }
             case CLAK_CMD_EMIT_UINPUT_BACKSPACE: {
+                const size_t window = pacing_engine_.beginBurst(
+                    uinput_group_, cmd.count, cmd.pre_delay_ms, cmd.post_delay_ms,
+                    cmd.gap_ms, cmd.hold_us, fcitx::now(CLOCK_MONOTONIC));
                 if (!uinput::UinputTool::instance().send_backspace(
-                        cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us)) {
+                        cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us, window)) {
                     utils::clakLog("ERROR: uinput send_backspace failed! app=" + appKey());
                     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + cmd.count * 2000ULL);
                     auto fallback_cmds = clak_session_switch_to_forward_fallback(rust_session_, delay_us);
@@ -153,7 +156,7 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
             case CLAK_CMD_START_TIMER: {
                 if (!engine_ || !engine_->instance()) break;
                 if (cmd.timer_id == CLAK_TIMER_SAFETY) {
-                    const uint64_t deadline_us = fcitx::now(CLOCK_MONOTONIC) + cmd.delay_us;
+                    const uint64_t deadline_us = fcitx::now(CLOCK_MONOTONIC) + pacing_engine_.burstTimeout(cmd.delay_us);
                     safety_timer_ = engine_->instance()->eventLoop().addTimeEvent(
                         CLOCK_MONOTONIC,
                         deadline_us,
@@ -183,6 +186,7 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
             }
             case CLAK_CMD_CANCEL_TIMER: {
                 if (cmd.timer_id == CLAK_TIMER_SAFETY) {
+                    if (uinput_active_ && safety_timer_) uinput::UinputTool::instance().cancel_pending();
                     uinput_active_ = false;
                     safety_timer_.reset();
                 } else if (cmd.timer_id == CLAK_TIMER_COMMIT && commit_timer_) {
