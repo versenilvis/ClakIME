@@ -1865,3 +1865,34 @@ fn english_with_adjacent_hook_respects_spelling_restore() {
         assert_eq!(type_into_document(&mut ctx, keys), keys);
     }
 }
+
+#[test]
+fn closed_o_redirect_requires_free_marking_and_preserves_direct_typing() {
+    let mut cfg = ClakConfig::default();
+    for (method, raw, expected) in [
+        (
+            "telex",
+            "oongw coongw ddoongfw oocsw luoongw ",
+            "ưng cưng đừng ức lương ",
+        ),
+        (
+            "teip_vni",
+            "oongw coongw ddoongfw oocsw ",
+            "ưng cưng đừng ức ",
+        ),
+        ("vni", "o6ng7 d9o6ng27 o6c17 ", "ưng đừng ức "),
+    ] {
+        cfg.general.method = method.into();
+        cfg.spelling.free_marking = true;
+        let mut ctx = ClakContext::new(Method::Telex);
+        ctx.apply_config(&cfg);
+        assert_eq!(type_into_document(&mut ctx, raw), expected, "{method}");
+    }
+    cfg.general.method = "telex".into();
+    cfg.spelling.free_marking = false;
+    let mut ctx = ClakContext::new(Method::Telex);
+    ctx.apply_config(&cfg);
+    assert_ne!(type_into_document(&mut ctx, "coongw"), "cưng");
+    ctx.reset();
+    assert_eq!(type_into_document(&mut ctx, "cuwng"), "cưng");
+}

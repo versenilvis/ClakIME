@@ -86,6 +86,8 @@ Tập trung tại [engine/src/lib.rs](../engine/src/lib.rs).
 
 Mặc định `spelling.free_marking` bật. Với Telex và Telex + VNI, gõ `nhana` được `nhân`. Gõ `ama` ra `âm` ngay. Gõ tiếp `z` sẽ khôi phục `amaz` để viết `amazon`. Gõ `ana` được `ân`, thêm `r` thành `ẩn`. Khi tắt, hãy gõ `nhaan`, `aam` và `aanr`. Các phím dấu thanh vẫn dùng được sau phụ âm cuối ở cả hai chế độ.
 
+Với `free_marking`, phím `w` của Telex hoặc `7` của VNI có thể chuyển vần `ông` thành `ưng` và `ôc` thành `ưc` nếu từ điển có âm tiết đích với ít nhất một thanh. Dấu thanh đã gõ được giữ nguyên. Ví dụ, `ddoongfw` cho `đừng`, `oocsw` cho `ức` và `luoongw` vẫn cho `lương`.
+
 Khi gõ dấu mũ, dấu râu, dấu trăng hoặc gạch chữ đ sau các chữ khác, Clak kiểm tra cấu trúc âm tiết trước khi thay chữ. Ví dụ, `proto` giữ nguyên vì `pr` không phải phụ âm đầu tiếng Việt. Nếu gõ tiếp làm âm tiết mất hợp lệ, Clak trả lại chuỗi phím gốc ngay trong từ. Khi tắt `auto_restore_english`, Clak ưu tiên cách đọc tiếng Việt cho chuỗi nhập nhằng như `emer` → `ểm`, rồi trả về `emerg` khi gõ thêm `g`. Khi bật cả `auto_restore` và `auto_restore_english`, Clak ưu tiên tiền tố tiếng Anh có trong từ điển từ bốn phím trở lên cho các trường hợp đặt dấu muộn.
 
 ---

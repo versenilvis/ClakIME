@@ -1595,3 +1595,31 @@ fn unmatched_vni_digits_are_literal() {
         assert_eq!(convert("d9"), "đ");
     }
 }
+
+#[test]
+fn closed_o_to_horn_preserves_tone_and_case() {
+    for convert in [t, tv] {
+        for (raw, expected) in [
+            ("oongw", "ưng"),
+            ("coongw", "cưng"),
+            ("Coongws", "Cứng"),
+            ("ddoongfw", "đừng"),
+            ("DDOONGWF", "ĐỪNG"),
+            ("oocsw", "ức"),
+            ("coongjw", "cựng"),
+            ("coongjws", "cứng"),
+            ("luoongw", "lương"),
+            ("poongw", "pơng"),
+            ("oow", "ơ"),
+            ("congw", "cơng"),
+            ("coongww", "coongw"),
+        ] {
+            assert_eq!(convert(raw), expected, "{raw}");
+        }
+    }
+    for convert in [vt, tv] {
+        for (raw, expected) in [("o6ng7", "ưng"), ("d9o6ng27", "đừng"), ("o6c17", "ức")] {
+            assert_eq!(convert(raw), expected, "{raw}");
+        }
+    }
+}

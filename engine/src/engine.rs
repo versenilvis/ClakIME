@@ -550,11 +550,25 @@ pub(crate) fn convert_telex_impl(
         if lc == 'w' {
             use crate::vseq::HookResult;
             let mut hook = HookResult::NotApplicable;
+            let mut redirected = false;
             if let Some(i) = last_vowel_index(&ls) {
                 if marks.apply(&mut ls, i, |trial| {
-                    hook = crate::vseq::try_apply_hook(trial);
+                    redirected = redirect_closed_o(trial, i);
+                    hook = if redirected {
+                        HookResult::Applied
+                    } else {
+                        crate::vseq::try_apply_hook(trial)
+                    };
                     hook != HookResult::NotApplicable
                 }) {
+                    if redirected
+                        && input
+                            .as_bytes()
+                            .get(offset + 1)
+                            .is_some_and(|k| k.eq_ignore_ascii_case(&b'w'))
+                    {
+                        return format!("{}{}", &input[..offset], &input[offset + 1..]);
+                    }
                     reposition_tone_after_hook(&mut ls, modern, allow_foreign);
                     reverted = hook != HookResult::Applied;
                     if hook != HookResult::ToggledOff {
@@ -806,6 +820,36 @@ pub fn convert_vni_with_options(
     convert_vni_impl(input, modern, allow_foreign, true)
 }
 
+// A closed ô can be redirected to ư. Keep compound vowels on the
+// normal horn path. A later key may still change the tone.
+fn redirect_closed_o(ls: &mut [Letter], i: usize) -> bool {
+    if ls[i].c != 'o'
+        || ls[i].variant != 1
+        || (i > 0 && ls[i - 1].is_vowel)
+        || !matches!(
+            &ls[i + 1..],
+            [Letter { c: 'c', .. }] | [Letter { c: 'n', .. }, Letter { c: 'g', .. }]
+        )
+    {
+        return false;
+    }
+    let original = ls[i];
+    ls[i].c = 'u';
+    ls[i].variant = 2;
+    for tone in 0..=5 {
+        ls[i].tone = tone;
+        if crate::dict()
+            .binary_search(&emit(ls).to_lowercase().as_str())
+            .is_ok()
+        {
+            ls[i].tone = original.tone;
+            return true;
+        }
+    }
+    ls[i] = original;
+    false
+}
+
 // Consume a digit only when it actually has a target. In particular, a
 // literal 9 must survive at the start of a number or in a word without d.
 fn apply_vni_key(
@@ -844,7 +888,7 @@ fn apply_vni_key(
             };
             marks.apply(ls, i, |trial| {
                 if key == '7' {
-                    return apply_vni_horn(trial);
+                    return redirect_closed_o(trial, i) || apply_vni_horn(trial);
                 }
                 trial[i].variant = variant;
                 true
