@@ -15,6 +15,26 @@ protected:
     }
 };
 
+TEST_F(AdaptivePacingTest, ClaudeLearnsIndependentlyFromDocsSearchAndOtherTabs) {
+    constexpr auto group = PacingGroup::Claude;
+    EXPECT_EQ(AdaptivePacingEngine::classify("ardia", "CLAUDE.AI", false), group);
+    EXPECT_EQ(AdaptivePacingEngine::classify("helium", "chat.claude.ai", false, true), group);
+    EXPECT_EQ(AdaptivePacingEngine::classify("ardia", "claude.ai", true), PacingGroup::WebDraftJs);
+    EXPECT_EQ(AdaptivePacingEngine::classify("quickshell", "claude.ai", false), PacingGroup::Default);
+    AdaptivePacingEngine engine;
+    engine.setCustomMode(true);
+    engine.configureGroup(PacingGroup::Default, 4, 1, 25, 3);
+    engine.observeAck(group, 90000, 1000000);
+    EXPECT_EQ(engine.uinputPacing(group).post_delay_ms, 20u);
+    EXPECT_EQ(engine.uinputPacing(group).gap_ms, 5u);
+    EXPECT_EQ(engine.uinputPacing(PacingGroup::GoogleDocs).post_delay_ms, 16u);
+    EXPECT_EQ(engine.uinputPacing(PacingGroup::Default).post_delay_ms, 4u);
+    EXPECT_EQ(engine.uinputPacing(PacingGroup::WebDraftJs).gap_ms, 8u);
+    for (int i = 0; i < 200; ++i) engine.observeAck(group, 1000, 1100000 + i * 50000);
+    EXPECT_EQ(engine.uinputPacing(group).post_delay_ms, 13u);
+    EXPECT_EQ(engine.uinputPacing(group, 35000).gap_ms, 2u);
+}
+
 TEST_F(AdaptivePacingTest, GoogleDocsUsesItsOwnGroupExceptForAddressBarAndTerminal) {
     for (auto site : {"docs.google.com", "sheets.google.com", "slides.google.com", "M.Docs.Google.Com"}) {
         EXPECT_EQ(AdaptivePacingEngine::classify("ardia", site, false), PacingGroup::GoogleDocs);

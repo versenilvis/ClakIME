@@ -30,8 +30,6 @@ ClakState::ClakState(ClakEngine* engine, fcitx::InputContext* ic)
               if (ic) {
                   meta.program = ic->program();
                   meta.is_terminal = ic->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
-                  meta.is_multiline = ic->capabilityFlags().test(fcitx::CapabilityFlag::Multiline);
-                  meta.surrounding = toSnapshot(ic->surroundingText());
               }
               return meta;
           },

@@ -53,6 +53,9 @@ std::unique_ptr<AppProfile> createAppProfile(
     if (isMetaSite(site) || isMetaSite(app)) {
         return createMetaSiteProfile();
     }
+    if (isClaudeSite(site) && isBrowserApp(app)) {
+        return createClaudeProfile();
+    }
     if (isGoogleDocsSite(site)) {
         return createGoogleDocsProfile();
     }

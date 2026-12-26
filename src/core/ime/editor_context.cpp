@@ -74,17 +74,7 @@ bool EditorContextDetector::isSteam() const {
 }
 
 bool EditorContextDetector::isDraftJsEditor() {
-    std::string site = activeSite();
-    if (apps::isClaudeSite(site)) {
-        InputContextMeta meta = query_meta_ ? query_meta_() : InputContextMeta{};
-        bool is_multiline = meta.is_multiline;
-        if (!is_multiline && meta.surrounding.isValid() &&
-            meta.surrounding.text.find('\n') != std::string::npos) {
-            is_multiline = true;
-        }
-        return !is_multiline;
-    }
-    return verifier_.isDraftJsEditor(site);
+    return verifier_.isDraftJsEditor(activeSite());
 }
 
 bool EditorContextDetector::looksLikeUrlAutofill(const platform::SurroundingSnapshot& surr) {

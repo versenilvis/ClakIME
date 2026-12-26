@@ -13,8 +13,6 @@ namespace ime {
 struct InputContextMeta {
     std::string program;
     bool is_terminal{false};
-    bool is_multiline{false};
-    platform::SurroundingSnapshot surrounding;
 };
 
 class EditorContextDetector {

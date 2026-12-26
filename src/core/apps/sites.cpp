@@ -52,7 +52,7 @@ bool isGoogleDocsSite(const std::string& site) {
 }
 
 bool isForceUinputSite(const std::string& site) {
-    return isGoogleDocsSite(site) || isDraftJsSite(site) || isTikTokSite(site);
+    return isClaudeSite(site) || isGoogleDocsSite(site) || isDraftJsSite(site) || isTikTokSite(site);
 }
 
 namespace {
@@ -86,6 +86,14 @@ public:
     }
 };
 
+// Claude exposes useful caret context even when surrounding deletion fails.
+class ClaudeProfile : public AppProfile {
+public:
+    std::string name() const override { return "Claude-Uinput"; }
+    bool forcesUinput() const override { return true; }
+    UinputPacing uinputPacing() const override { return {16, 3}; }
+};
+
 class GoogleDocsProfile : public AppProfile {
 public:
     std::string name() const override { return "Docs-Uinput"; }
@@ -117,6 +125,10 @@ std::unique_ptr<AppProfile> createTikTokProfile() {
 
 std::unique_ptr<AppProfile> createDraftJsProfile() {
     return std::make_unique<DraftJsProfile>();
+}
+
+std::unique_ptr<AppProfile> createClaudeProfile() {
+    return std::make_unique<ClaudeProfile>();
 }
 
 std::unique_ptr<AppProfile> createGoogleDocsProfile() {

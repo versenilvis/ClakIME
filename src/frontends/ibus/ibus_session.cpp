@@ -66,8 +66,6 @@ ClakIbusSession::ClakIbusSession(IBusEngine* engine)
               ime::InputContextMeta meta;
               meta.is_terminal = (capabilities_ & IBUS_CAP_SURROUNDING_TEXT) == 0 &&
                                  apps::isTerminalApp(platform::getActiveWindow().win_class);
-              meta.is_multiline = true;
-              meta.surrounding = currentSurrounding();
               return meta;
           },
           verifier_) {

@@ -351,7 +351,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
     pacing::PacingGroup pgroup = pacing::AdaptivePacingEngine::classify(
-        app, site, is_address_bar || has_autofill_selection, is_draftjs, is_terminal);
+        app, site, is_address_bar || has_autofill_selection || ardia_palette, is_draftjs, is_terminal);
     if (cfg) {
         uint32_t term_delay = clak_config_get_terminal_delay_ms(cfg);
         uint32_t term_gap = clak_config_get_terminal_gap_ms(cfg);

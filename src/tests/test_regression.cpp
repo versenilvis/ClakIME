@@ -1781,9 +1781,8 @@ TEST_F(RegressionCorpusTest, test_regression_tiktok_uses_uinput_with_draftjs_pac
     unsetenv("CLAK_ADAPTIVE");
 }
 
-TEST_F(RegressionCorpusTest, test_regression_claude_ai_search_bar_uses_uinput_with_draftjs_pacing) {
+TEST_F(RegressionCorpusTest, ClaudeSearchUsesDedicatedUinputPacing) {
     setenv("CLAK_ADAPTIVE", "1", 1);
-    // claude search bar is single-line and behaves like draftjs controlled input
     platform::setMockActiveWindow(platform::WindowInfo{"helium", "claude.ai", 1234});
     MockInputContext ic(instance_->inputContextManager(), "helium");
     auto* state = ic.propertyFor(&engine_->factory());
@@ -1806,7 +1805,9 @@ TEST_F(RegressionCorpusTest, test_regression_claude_ai_search_bar_uses_uinput_wi
 
     EXPECT_TRUE(state->isDeleting());
     EXPECT_EQ(uinput_calls, 1u);
-    EXPECT_GE(last_post_delay, config::kDraftJsPostDelayMs);
+    EXPECT_EQ(state->currentProfile()->name(), "Claude-Uinput");
+    EXPECT_EQ(last_post_delay, 16u);
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
 
     ic.sendCleanBackspace(state);
     ic.sendCleanBackspace(state);
@@ -1825,33 +1826,65 @@ TEST_F(RegressionCorpusTest, test_regression_claude_ai_search_bar_uses_uinput_wi
     unsetenv("CLAK_ADAPTIVE");
 }
 
-TEST_F(RegressionCorpusTest, test_regression_claude_ai_chat_bar_uses_surrounding_text) {
-    // claude chat composer is multiline and uses standard surrounding text
-    platform::setMockActiveWindow(platform::WindowInfo{"helium", "claude.ai", 1234});
-    MockInputContext ic(instance_->inputContextManager(), "helium");
-    ic.setMultilineCapability(true);
-    auto* state = ic.propertyFor(&engine_->factory());
+TEST_F(RegressionCorpusTest, ClaudeChatUsesUinputFromFirstEditWithoutPreedit) {
+    platform::setMockActiveWindow(platform::WindowInfo{"ardia", "Notes - Claude - Ardia", 1234});
+    for (bool multiline : {true, false}) {
+        MockInputContext ic(instance_->inputContextManager(), "ardia");
+        ic.setFrontend("wayland_v2");
+        ic.setMultilineCapability(multiline);
+        ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::Preedit |
+                              fcitx::CapabilityFlag::FormattedPreedit | fcitx::CapabilityFlag::ClientUnfocusCommit);
+        ime::ClakState state(engine_.get(), &ic);
+        uint32_t delay = 0, gap = 0;
+        uinput::UinputTool::instance().setMockHandler([&](size_t, uint32_t post, uint32_t, uint32_t spacing) {
+            delay = post;
+            gap = spacing;
+            return true;
+        });
+        ic.setSurrounding("\n", 0, 0);
+        ic.typeChar('d', &state);
+        ic.setSurrounding("d\n", 1, 1);
+        ic.typeChar('d', &state);
+        ASSERT_EQ(state.currentProfile()->name(), "Claude-Uinput");
+        EXPECT_EQ(delay, 16u);
+        EXPECT_EQ(gap, 3u);
+        ASSERT_EQ(state.expectedBackspaces(), 2u);
+        EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+        ic.sendCleanBackspace(&state);
+        ic.sendCleanBackspace(&state);
+        ASSERT_FALSE(ic.commits.empty());
+        EXPECT_EQ(ic.commits.back(), "đ");
+        EXPECT_TRUE(ic.deletions.empty());
+        EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+        uinput::UinputTool::instance().clearMockHandler();
+    }
+}
 
-    size_t uinput_calls = 0;
-    uinput::UinputTool::instance().setMockHandler([&](size_t, uint32_t, uint32_t, uint32_t) {
-        uinput_calls++;
-        return true;
-    });
-
-    ic.setSurrounding("", 0, 0);
-    ic.typeChar('b', state);
-    ic.setSurrounding("b", 1, 1);
-    ic.typeChar('o', state);
-    ic.setSurrounding("bo", 2, 2);
-    ic.typeChar('o', state); // replaces 'o' with 'ô' via surrounding text
-
-    EXPECT_FALSE(state->isDeleting());
-    EXPECT_EQ(uinput_calls, 0u);
-    ASSERT_FALSE(ic.deletions.empty());
-    EXPECT_EQ(ic.deletions.back().first, -1);
-    EXPECT_EQ(ic.deletions.back().second, 1u);
+TEST_F(RegressionCorpusTest, ClaudeTabDoesNotOverrideArdiaAddressBar) {
+    platform::setMockActiveWindow(platform::WindowInfo{"ardia", "Claude", 1234});
+    MockInputContext ic(instance_->inputContextManager(), "ardia");
+    ic.setFrontend("wayland_v2");
+    ic.setCapabilityFlags(ic.capabilityFlags() | fcitx::CapabilityFlag::Url |
+                          fcitx::CapabilityFlag::ClientUnfocusCommit);
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("\n", 0, 0);
+    ic.typeString("dee", &state);
+    EXPECT_EQ(state.currentProfile()->name(), "address-bar");
+    ASSERT_EQ(state.expectedBackspaces(), 3u);
+    for (int i = 0; i < 3; ++i) ic.sendCleanBackspace(&state);
     ASSERT_FALSE(ic.commits.empty());
-    EXPECT_EQ(ic.commits.back(), "ô");
+    EXPECT_EQ(ic.commits.back(), "ê");
+    EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+}
+
+TEST(SiteDetection, ClaudeProfileRespectsAppOverridesAndHostBoundaries) {
+    auto profile = [](const std::string& app, const std::string& site, int mode) {
+        return apps::createAppProfile(app, site, false, false, false, mode);
+    };
+    EXPECT_TRUE(profile("ardia", "claude.ai", 2)->preventsUinput());
+    EXPECT_FALSE(profile("quickshell", "claude.ai", 0)->forcesUinput());
+    EXPECT_FALSE(profile("ardia", "claude.ai.example.org", 0)->forcesUinput());
+    EXPECT_TRUE(profile("helium", "chat.claude.ai", 0)->forcesUinput());
 }
 
 TEST_F(RegressionCorpusTest, test_kde_support_and_shell_filtering) {
