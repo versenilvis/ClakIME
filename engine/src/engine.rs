@@ -10,7 +10,6 @@ pub(crate) struct Letter {
     pub(crate) upper: bool,
     pub(crate) from_w: bool,
     pub(crate) horn_propagated: bool,
-    pub(crate) circ_toggled: bool,
     pub(crate) horn_toggled: bool,
 }
 
@@ -26,7 +25,6 @@ impl Letter {
             upper,
             from_w: false,
             horn_propagated: false,
-            circ_toggled: false,
             horn_toggled: false,
         }
     }
@@ -84,38 +82,76 @@ fn emit(ls: &[Letter]) -> String {
     out
 }
 
-/// Validity gate for a NON-ADJACENT roof application (trailing chars sit
-/// between the new key and the target vowel).  The delayed-roof feature
-/// intentionally crosses valid final consonants ("nhan"+a → "nhân"), but
-/// the same loop also crossed consonants that can never close a syllable:
-/// "ava" → "âv", and the aaa-unmerge round-trip turned "avata" into
-/// "avta".  Only fire the merge/swap when the candidate word is a valid
-/// Vietnamese syllable.  `swap` distinguishes the hook↔circumflex swap
-/// (variant 2→1, which also unhooks a preceding hooked u for o) from the
-/// plain merge (variant 0→1).  Adjacent applications skip the gate.
-fn crossing_roof_valid(ls: &[Letter], i: usize, upper: bool, swap: bool) -> bool {
-    if i + 1 >= ls.len() {
-        return true;
+/// Adjacent keys explicitly request a shape. For a delayed key, try the
+/// edit on a copy first. Recheck the final syllable because a continuation
+/// may invalidate a previously accepted mark (ama → âm, amaz → amaz).
+struct Marking {
+    enabled: bool,
+    allow_foreign: bool,
+    delayed: bool,
+}
+
+impl Marking {
+    fn new(enabled: bool, allow_foreign: bool) -> Self {
+        Self {
+            enabled,
+            allow_foreign,
+            delayed: false,
+        }
     }
-    // delayed roof crossing over consonants requires an initial consonant before the vowel
-    if i == 0 && ls[i + 1..].iter().any(|lt| !lt.is_vowel) {
-        return false;
+
+    fn apply(
+        &mut self,
+        ls: &mut [Letter],
+        target: usize,
+        edit: impl FnOnce(&mut [Letter]) -> bool,
+    ) -> bool {
+        if target + 1 == ls.len() {
+            return edit(ls);
+        }
+        if !self.enabled {
+            return false;
+        }
+        let mut trial = ls.to_vec();
+        if !edit(&mut trial) {
+            return false;
+        }
+        // The onset stroke can precede a pending vowel shape (diemd + e).
+        // Validate that combination once all keys have been processed.
+        if !trial[target].is_dstroke
+            && !crate::spelling::accepts_delayed_mark(&emit(&trial), self.allow_foreign)
+        {
+            return false;
+        }
+        ls.copy_from_slice(&trial);
+        self.delayed = true;
+        true
     }
-    let mut trial = ls.to_vec();
-    trial[i].variant = 1;
-    if upper {
-        trial[i].upper = true;
+
+    fn finish(self, input: &str, ls: &[Letter]) -> String {
+        let candidate = emit(ls);
+        if self.delayed && !crate::spelling::accepts_delayed_mark(&candidate, self.allow_foreign) {
+            return input.to_owned();
+        }
+        candidate
     }
-    if swap
-        && trial[i].c == 'o'
-        && i > 0
-        && trial[i - 1].is_vowel
-        && trial[i - 1].c == 'u'
-        && trial[i - 1].variant == 2
-    {
-        trial[i - 1].variant = 0;
+}
+
+// A circumflex can cross only the glide in the same vowel cluster.
+fn roof_target(ls: &[Letter], vowel: char) -> Option<usize> {
+    let end = last_vowel_index(ls)?;
+    for i in (0..=end).rev() {
+        if !ls[i].is_vowel {
+            break;
+        }
+        if ls[i].c == vowel {
+            return Some(i);
+        }
+        if !matches!((vowel, ls[i].c), ('a', 'y' | 'u') | ('e', 'u') | ('o', 'i')) {
+            break;
+        }
     }
-    crate::spelling::is_valid_cvc(&emit(&trial))
+    None
 }
 
 fn last_vowel_index(ls: &[Letter]) -> Option<usize> {
@@ -128,12 +164,12 @@ fn last_d_index(ls: &[Letter]) -> Option<usize> {
 
 // Only an onset can take a delayed stroke. Adjacent dd also works in
 // consonant abbreviations (vcdd), but not after a vowel (embedded).
-fn telex_d_target(ls: &[Letter], free_marking: bool) -> Option<usize> {
+fn stroke_target(ls: &[Letter]) -> Option<usize> {
     let i = ls.iter().rposition(|l| l.c == 'd')?;
     if i + 1 == ls.len() {
         return (i == 0 || !ls[i - 1].is_vowel).then_some(i);
     }
-    (free_marking && ls[..i].iter().all(|l| l.c.is_ascii_digit())).then_some(i)
+    ls[..i].iter().all(|l| l.c.is_ascii_digit()).then_some(i)
 }
 
 fn is_valid_vietnamese_initial(initial: &[Letter], first_vowel: char, allow_foreign: bool) -> bool {
@@ -398,7 +434,15 @@ pub fn convert_telex_with_options(
     short_w: bool,
     allow_foreign: bool,
 ) -> String {
-    convert_telex_impl(input, Method::Telex, modern, short_w, allow_foreign, true)
+    convert_telex_impl(
+        input,
+        Method::Telex,
+        modern,
+        short_w,
+        allow_foreign,
+        true,
+        false,
+    )
 }
 
 /// Telex conversion with auto-restore: if the composed output is not valid
@@ -415,64 +459,21 @@ pub fn convert_telex_auto_restore_with_options(
     short_w: bool,
     allow_foreign: bool,
 ) -> String {
-    let composed = convert_telex_impl(input, Method::Telex, modern, short_w, allow_foreign, true);
+    let composed = convert_telex_impl(
+        input,
+        Method::Telex,
+        modern,
+        short_w,
+        allow_foreign,
+        true,
+        false,
+    );
     let known = crate::spelling::is_valid_cvc_with_options(&composed, allow_foreign);
     if crate::should_auto_restore(input, &composed, known, false) {
         input.to_string()
     } else {
         composed
     }
-}
-
-// Re-evaluate the whole raw word on each key. A bare delayed roof is valid
-// for âm/ân, êm/ên and ôm/ôn, but the z in "amaz" must see the original "ama".
-fn delayed_initial_roof(input: &str, hybrid: bool) -> Option<([Letter; 2], &str)> {
-    let &[first, coda, a, ..] = input.as_bytes() else {
-        return None;
-    };
-    let vowel = first.to_ascii_lowercase();
-    if !matches!(vowel, b'a' | b'e' | b'o') {
-        return None;
-    }
-    let (tone, rest) = if input.len() == 3 {
-        if a.to_ascii_lowercase() != vowel || !matches!(coda.to_ascii_lowercase(), b'm' | b'n') {
-            return None;
-        }
-        (0, "")
-    } else {
-        let b = input.as_bytes()[3];
-        let tone_key = if a.to_ascii_lowercase() == vowel {
-            b as char
-        } else if b.to_ascii_lowercase() == vowel {
-            a as char
-        } else {
-            return None;
-        };
-        let tone =
-            telex_tone(tone_key).or_else(|| if hybrid { vni_tone(tone_key) } else { None })?;
-        // Allow subsequent tone edits, but release English continuations.
-        let rest = input.get(4..)?;
-        if !matches!(coda.to_ascii_lowercase(), b'c' | b'm' | b'n' | b'p' | b't')
-            || !rest.chars().all(|c| {
-                c.eq_ignore_ascii_case(&'z')
-                    || telex_tone(c).is_some()
-                    || (hybrid && matches!(c, '0'..='5'))
-            })
-            || (!rest.is_empty() && crate::has_consecutive_modifiers(input))
-            || crate::english_dict::is_english_prefix4(&input[..4])
-        {
-            return None;
-        }
-        (tone, rest)
-    };
-    let mut initial = Letter::new(first as char, first.is_ascii_uppercase());
-    initial.variant = 1;
-    initial.tone = tone;
-    let pair = [
-        initial,
-        Letter::new(coda as char, coda.is_ascii_uppercase()),
-    ];
-    crate::spelling::is_valid_vietnamese_word(&emit(&pair)).then_some((pair, rest))
 }
 
 // TeipVni accepts the same letter modifiers as Telex plus VNI digits.
@@ -483,18 +484,13 @@ pub(crate) fn convert_telex_impl(
     short_w: bool,
     allow_foreign: bool,
     free_marking: bool,
+    prefer_english: bool,
 ) -> String {
     let hybrid = method == Method::TeipVni;
     let mut ls: Vec<Letter> = Vec::with_capacity(input.len());
-    let mut remaining = input;
-    if free_marking {
-        if let Some((pair, rest)) = delayed_initial_roof(input, hybrid) {
-            ls.extend(pair);
-            remaining = rest;
-        }
-    }
+    let mut marks = Marking::new(free_marking, allow_foreign);
     let mut reverted = false;
-    for (offset, ch) in remaining.char_indices() {
+    for (offset, ch) in input.char_indices() {
         let lc = ch.to_ascii_lowercase();
         let upper = ch.is_ascii_uppercase();
         if reverted {
@@ -503,136 +499,79 @@ pub(crate) fn convert_telex_impl(
         }
         if hybrid
             && lc.is_ascii_digit()
-            && apply_vni_key(&mut ls, lc, modern, allow_foreign, free_marking)
+            && apply_vni_key(&mut ls, lc, modern, allow_foreign, &mut marks)
         {
             continue;
         }
         if lc == 'd' {
-            if let Some(i) = telex_d_target(&ls, free_marking) {
-                if !ls[i].is_dstroke {
-                    ls[i].is_dstroke = true;
-                    ls[i].upper |= upper;
+            if let Some(i) = stroke_target(&ls) {
+                if ls[i].is_dstroke && (free_marking || i + 1 == ls.len()) {
+                    if i + 1 < ls.len() && offset + 1 < input.len() {
+                        return input.to_owned();
+                    }
+                    ls[i].is_dstroke = false;
+                    reverted = true;
+                } else if marks.apply(&mut ls, i, |trial| {
+                    trial[i].is_dstroke = true;
+                    trial[i].upper |= upper;
+                    true
+                }) {
                     continue;
                 }
-                // dadd escapes đa to dad. A continuation such as daddy needs
-                // the original keys, while an adjacent ddd stays escaped as dd.
-                if i + 1 < ls.len() && offset + 1 < remaining.len() {
-                    return input.to_owned();
-                }
-                ls[i].is_dstroke = false;
-                reverted = true;
             }
         }
         if matches!(lc, 'a' | 'e' | 'o') {
-            let mut consumed = false;
-            if let Some(vi) = last_vowel_index(&ls) {
-                // If any matching vowel was already toggled off, don't reapply.
-                let any_circ_toggled = ls[..=vi]
-                    .iter()
-                    .any(|lt| lt.is_vowel && lt.c == lc && lt.circ_toggled);
-                if !any_circ_toggled {
-                    for i in (0..=vi).rev() {
-                        if ls[i].is_vowel {
-                            if ls[i].c == lc {
-                                if !free_marking && i + 1 != ls.len() {
-                                    break;
-                                }
-                                if i < vi {
-                                    // Roof crossing rules (x-unikey VSeqList
-                                    // withRoof): a crosses y/u (ây, âu),
-                                    // e crosses u (êu), o crosses i
-                                    // (ôi, uôi). Any other intermediate
-                                    // vowel blocks the roof.
-                                    let blocked = ls[i + 1..=vi].iter().any(|lt| {
-                                        lt.is_vowel
-                                            && !matches!(
-                                                (lc, lt.c),
-                                                ('a', 'y' | 'u') | ('e', 'u') | ('o', 'i')
-                                            )
-                                    });
-                                    if blocked {
-                                        break;
-                                    }
-                                }
-                                if ls[i].variant == 0 {
-                                    if !crossing_roof_valid(&ls, i, upper, false) {
-                                        break;
-                                    }
-                                    ls[i].variant = 1;
-                                    if upper {
-                                        ls[i].upper = true;
-                                    }
-                                    consumed = true;
-                                    break;
-                                }
-                                if ls[i].variant == 1 {
-                                    if i + 1 < ls.len() {
-                                        let mut trial = ls.to_vec();
-                                        trial[i].variant = 0;
-                                        if !crate::spelling::is_valid_cvc(&emit(&trial)) {
-                                            break;
-                                        }
-                                    }
-                                    ls[i].variant = 0;
-                                    ls[i].circ_toggled = true;
-                                    reverted = true;
-                                    break;
-                                } // unmerge once
-                                if ls[i].variant == 2 {
-                                    if !crossing_roof_valid(&ls, i, upper, true) {
-                                        break;
-                                    }
-                                    ls[i].variant = 1;
-                                    if upper {
-                                        ls[i].upper = true;
-                                    }
-                                    if ls[i].c == 'o'
-                                        && i > 0
-                                        && ls[i - 1].is_vowel
-                                        && ls[i - 1].c == 'u'
-                                        && ls[i - 1].variant == 2
-                                    {
-                                        ls[i - 1].variant = 0;
-                                    }
-                                    consumed = true;
-                                    break;
-                                }
-                            }
-                        } else {
-                            break;
+            if let Some(i) = roof_target(&ls, lc) {
+                let undo = ls[i].variant == 1;
+                if marks.apply(&mut ls, i, |trial| {
+                    if undo {
+                        trial[i].variant = 0;
+                    } else {
+                        if trial[i].variant == 2
+                            && lc == 'o'
+                            && i > 0
+                            && trial[i - 1].c == 'u'
+                            && trial[i - 1].variant == 2
+                        {
+                            trial[i - 1].variant = 0;
                         }
+                        trial[i].variant = 1;
+                        trial[i].upper |= upper;
                     }
+                    true
+                }) {
+                    if !undo {
+                        continue;
+                    }
+                    reverted = true;
                 }
-            }
-            if consumed {
-                continue;
             }
         }
-        if lc == 'w'
-            && (free_marking
-                || ls.last().is_some_and(|l| l.is_vowel)
-                || last_vowel_index(&ls).is_none())
-        {
-            let hook_result = crate::vseq::try_apply_hook(&mut ls);
-            match hook_result {
-                crate::vseq::HookResult::Applied => {
+        if lc == 'w' {
+            use crate::vseq::HookResult;
+            let mut hook = HookResult::NotApplicable;
+            if let Some(i) = last_vowel_index(&ls) {
+                if marks.apply(&mut ls, i, |trial| {
+                    hook = crate::vseq::try_apply_hook(trial);
+                    hook != HookResult::NotApplicable
+                }) {
                     reposition_tone_after_hook(&mut ls, modern, allow_foreign);
-                    continue;
-                }
-                crate::vseq::HookResult::ToggledOff => {
-                    reposition_tone_after_hook(&mut ls, modern, allow_foreign);
-                    reverted = true;
-                }
-                crate::vseq::HookResult::ToggledToLiteral => {
-                    reverted = true;
-                    continue;
-                }
-                crate::vseq::HookResult::NotApplicable => {
-                    if crate::vseq::try_insert_horn(&mut ls, short_w, upper) {
+                    reverted = hook != HookResult::Applied;
+                    if hook != HookResult::ToggledOff {
                         continue;
                     }
                 }
             }
+            if hook == HookResult::NotApplicable
+                && crate::vseq::try_insert_horn(&mut ls, short_w, upper)
+            {
+                continue;
+            }
+        }
+        // Escaping a shape is explicit. Escaping a tone still has to
+        // validate any earlier delayed shape against the new literal key.
+        if reverted {
+            marks.delayed = false;
         }
         if let Some(t) = telex_tone(lc) {
             if let Some(vi) = tone_vowel_index(&ls, modern, allow_foreign) {
@@ -742,7 +681,10 @@ pub(crate) fn convert_telex_impl(
             }
         }
     }
-    emit(&ls)
+    if marks.delayed && prefer_english && crate::english_dict::is_english_prefix(input) {
+        return input.to_owned();
+    }
+    marks.finish(input, &ls)
 }
 
 pub fn convert_teip_vni(input: &str, modern: bool, short_w: bool) -> String {
@@ -755,7 +697,15 @@ pub fn convert_teip_vni_with_options(
     short_w: bool,
     allow_foreign: bool,
 ) -> String {
-    convert_telex_impl(input, Method::TeipVni, modern, short_w, allow_foreign, true)
+    convert_telex_impl(
+        input,
+        Method::TeipVni,
+        modern,
+        short_w,
+        allow_foreign,
+        true,
+        false,
+    )
 }
 
 /// VIQR (Vietnamese Quoted-Readable) conversion.
@@ -770,32 +720,27 @@ pub fn convert_viqr(input: &str) -> String {
 
 pub(crate) fn convert_viqr_impl(input: &str, free_marking: bool) -> String {
     let mut ls: Vec<Letter> = Vec::with_capacity(input.len());
+    let mut marks = Marking::new(free_marking, false);
     for ch in input.chars() {
         let lc = ch.to_ascii_lowercase();
         let n = ls.len();
 
-        // Modifier characters: apply to last vowel
-        match ch {
-            '^' | '(' | '+' if free_marking || ls.last().is_some_and(|l| l.is_vowel) => {
-                if let Some(vi) = last_vowel_index(&ls) {
-                    match (ch, ls[vi].c) {
-                        ('^', 'a' | 'e' | 'o') => {
-                            ls[vi].variant = 1;
-                            continue;
-                        }
-                        ('(', 'a') => {
-                            ls[vi].variant = 2;
-                            continue;
-                        }
-                        ('+', 'o' | 'u') => {
-                            ls[vi].variant = 2;
-                            continue;
-                        }
-                        _ => {} // illegal combination: fall through to literal
+        if matches!(ch, '^' | '(' | '+') {
+            if let Some(i) = last_vowel_index(&ls) {
+                let variant = match (ch, ls[i].c) {
+                    ('^', 'a' | 'e' | 'o') => Some(1),
+                    ('(', 'a') | ('+', 'o' | 'u') => Some(2),
+                    _ => None,
+                };
+                if let Some(v) = variant {
+                    if marks.apply(&mut ls, i, |trial| {
+                        trial[i].variant = v;
+                        true
+                    }) {
+                        continue;
                     }
                 }
             }
-            _ => {}
         }
 
         // Tone characters
@@ -845,7 +790,7 @@ pub(crate) fn convert_viqr_impl(input: &str, free_marking: bool) -> String {
 
         ls.push(Letter::new(ch, ch.is_ascii_uppercase()));
     }
-    emit(&ls)
+    marks.finish(input, &ls)
 }
 
 pub fn convert_vni(input: &str, modern: bool, _short_w: bool) -> String {
@@ -868,7 +813,7 @@ fn apply_vni_key(
     key: char,
     modern: bool,
     allow_foreign: bool,
-    free_marking: bool,
+    marks: &mut Marking,
 ) -> bool {
     if let Some(tone) = vni_tone(key) {
         if let Some(i) = tone_vowel_index(ls, modern, allow_foreign) {
@@ -880,25 +825,30 @@ fn apply_vni_key(
     match key {
         '0' => clear_vowel_tone(ls),
         '9' => {
-            let Some(i) = last_d_index(ls).filter(|&i| free_marking || i + 1 == ls.len()) else {
+            let Some(i) = last_d_index(ls) else {
                 return false;
             };
-            ls[i].is_dstroke = true;
-            true
+            marks.apply(ls, i, |trial| {
+                trial[i].is_dstroke = true;
+                true
+            })
         }
-        '6'..='8' if free_marking || ls.last().is_some_and(|l| l.is_vowel) => {
-            if key == '7' {
-                return apply_vni_horn(ls);
-            }
+        '6'..='8' => {
             let Some(i) = last_vowel_index(ls) else {
                 return false;
             };
-            match (key, ls[i].c) {
-                ('6', 'a' | 'e' | 'o') => ls[i].variant = 1,
-                ('8', 'a') => ls[i].variant = 2,
+            let variant = match (key, ls[i].c) {
+                ('6', 'a' | 'e' | 'o') => 1,
+                ('7', 'o' | 'u') | ('8', 'a') => 2,
                 _ => return false,
-            }
-            true
+            };
+            marks.apply(ls, i, |trial| {
+                if key == '7' {
+                    return apply_vni_horn(trial);
+                }
+                trial[i].variant = variant;
+                true
+            })
         }
         _ => false,
     }
@@ -911,13 +861,14 @@ pub(crate) fn convert_vni_impl(
     free_marking: bool,
 ) -> String {
     let mut ls = Vec::with_capacity(input.len());
+    let mut marks = Marking::new(free_marking, allow_foreign);
     for ch in input.chars() {
-        if ch.is_ascii_digit() && apply_vni_key(&mut ls, ch, modern, allow_foreign, free_marking) {
+        if ch.is_ascii_digit() && apply_vni_key(&mut ls, ch, modern, allow_foreign, &mut marks) {
             continue;
         }
         if ch.is_ascii_alphanumeric() {
             ls.push(Letter::new(ch, ch.is_ascii_uppercase()));
         }
     }
-    emit(&ls)
+    marks.finish(input, &ls)
 }

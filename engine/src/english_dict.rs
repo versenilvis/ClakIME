@@ -4427,15 +4427,19 @@ pub fn is_english(word: &str) -> bool {
     common_english_words().contains(lower.as_str())
 }
 
-// Delay ambiguous four-key compositions while typing common English words
-// (e.g. "ener" in "energy"). Index once instead of scanning on each key.
-pub(crate) fn is_english_prefix4(input: &str) -> bool {
-    static PREFIXES: OnceLock<HashSet<&str>> = OnceLock::new();
-    let prefixes = PREFIXES.get_or_init(|| {
-        common_english_words()
-            .iter()
-            .filter_map(|word| word.get(..4))
-            .collect()
+// Keep short Vietnamese forms available. For longer ambiguous input,
+// find the first dictionary word at or after the prefix in lexical order.
+pub(crate) fn is_english_prefix(input: &str) -> bool {
+    if input.len() < 4 || !input.is_ascii() {
+        return false;
+    }
+    static WORDS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        let mut words: Vec<_> = common_english_words().iter().copied().collect();
+        words.sort_unstable();
+        words
     });
-    prefixes.contains(input.to_ascii_lowercase().as_str())
+    let prefix = input.to_ascii_lowercase();
+    let i = words.partition_point(|word| *word < prefix.as_str());
+    words.get(i).is_some_and(|word| word.starts_with(&prefix))
 }

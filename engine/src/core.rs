@@ -209,6 +209,7 @@ impl ClakCore {
                 self.short_w,
                 self.allow_foreign_consonants,
                 self.free_marking,
+                self.auto_restore && self.auto_restore_english,
             ),
             Method::Vni => engine::convert_vni_impl(
                 input,
@@ -604,7 +605,7 @@ mod tests {
         assert_eq!(e.transform("lesson"), "lesson");
         assert_eq!(e.transform("coffee"), "coffee");
         assert_eq!(e.transform("office"), "office");
-        assert_eq!(e.transform("enger"), "enger");
+        assert_eq!(e.transform("enger"), "ểng");
 
         // un-toning telex cleanup
         assert_eq!(e.transform("mixx"), "mix");

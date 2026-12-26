@@ -106,7 +106,7 @@ fn lookup_vseq(base: &[char]) -> Option<&'static VSeq> {
         .find(|vs| vs.len as usize == base.len() && (0..base.len()).all(|i| vs.base[i] == base[i]))
 }
 
-pub(crate) fn try_apply_hook(ls: &mut Vec<Letter>) -> HookResult {
+pub(crate) fn try_apply_hook(ls: &mut [Letter]) -> HookResult {
     let (vstart, vcount) = match vowel_cluster(ls) {
         Some(vc) => vc,
         None => return HookResult::NotApplicable,
@@ -177,7 +177,7 @@ pub(crate) fn try_apply_hook(ls: &mut Vec<Letter>) -> HookResult {
     }
 }
 
-fn apply_single_hook(ls: &mut Vec<Letter>, vi: usize) -> HookResult {
+fn apply_single_hook(ls: &mut [Letter], vi: usize) -> HookResult {
     let c = ls[vi].c;
     match c {
         'a' => {
@@ -279,7 +279,6 @@ impl Letter {
             upper,
             from_w: true,
             horn_propagated: false,
-            circ_toggled: false,
             horn_toggled: false,
         }
     }

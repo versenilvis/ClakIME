@@ -1553,9 +1553,20 @@ fn free_marking_preserves_english_and_respects_word_breaks() {
                     let text = format!("{word} ");
                     assert_eq!(type_into_document(&mut ctx, &text), text, "{method}");
                 }
-                for prefix in ["amaz", "anal", "emer", "ener", "enger"] {
+                for (prefix, vietnamese) in [
+                    ("amaz", "amaz"),
+                    ("anal", "anal"),
+                    ("emer", "ểm"),
+                    ("ener", "ển"),
+                    ("enger", "ểng"),
+                ] {
+                    let expected = if enabled && (!restore || prefix == "enger") {
+                        vietnamese
+                    } else {
+                        prefix
+                    };
                     ctx.reset();
-                    assert_eq!(type_into_document(&mut ctx, prefix), prefix, "{method}");
+                    assert_eq!(type_into_document(&mut ctx, prefix), expected, "{method}");
                 }
             }
         }
@@ -1699,5 +1710,158 @@ fn free_marking_initial_d_in_mixed_sentences() {
             ),
             "embedded đây đang đăng được đường padded âm ẩn amazon "
         );
+    }
+}
+
+#[test]
+fn delayed_marks_validate_the_syllable_before_editing() {
+    for method in ["telex", "teip_vni"] {
+        for restore in [false, true] {
+            let mut cfg = ClakConfig::default();
+            cfg.general.method = method.into();
+            cfg.spelling.auto_restore = restore;
+            cfg.spelling.auto_restore_english = false;
+            cfg.spelling.free_marking = true;
+            let mut ctx = ClakContext::new(Method::Telex);
+            ctx.apply_config(&cfg);
+            for word in [
+                "proto",
+                "Proto",
+                "PROTO",
+                "protocol",
+                "prototype",
+                "proton",
+                "promo",
+                "avatar",
+                "embedded",
+            ] {
+                ctx.reset();
+                for (i, key) in word.char_indices() {
+                    let act = ctx.process_key(
+                        key as u32,
+                        &key.to_string(),
+                        false,
+                        Some(&word[..i]),
+                        i,
+                        i,
+                    );
+                    assert_eq!(act.action_type, ACTION_FORWARD, "{method} {word} key {i}");
+                    assert_eq!(act.delete_count, 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn delayed_marks_accept_vietnamese_in_different_orders() {
+    for (keys, expected) in [
+        ("anra", "ẩn"),
+        ("anar", "ẩn"),
+        ("ongor", "ổng"),
+        ("nhana", "nhân"),
+        ("khonog", "không"),
+        ("diemder", "điểm"),
+        ("tienges", "tiếng"),
+        ("vietej", "việt"),
+        ("nguoiwf", "người"),
+        ("duongdwf", "đường"),
+        ("huongws", "hướng"),
+        ("luongwj", "lượng"),
+        ("dawngd", "đăng"),
+        ("dangdf", "đàng"),
+        ("ddoio", "đôi"),
+        ("nhanaa", "nhana"),
+    ] {
+        assert_eq!(simulate_typing(keys), expected, "{keys}");
+        assert_eq!(
+            simulate_typing_fallback(keys),
+            expected,
+            "{keys} without surrounding"
+        );
+    }
+}
+
+#[test]
+fn free_marking_releases_invalid_continuations_before_space() {
+    for word in [
+        "amazon",
+        "analysis",
+        "anatomy",
+        "emergency",
+        "energy",
+        "onoff",
+        "detect",
+        "delete",
+        "programming",
+        "promotion",
+        "photograph",
+        "tomorrow",
+        "shower",
+        "narrow",
+        "download",
+        "arrow",
+        "common",
+        "editor",
+        "avocado",
+        "release",
+        "resource",
+        "modern",
+        "spelling",
+        "response",
+        "database",
+        "calculator",
+        "architecture",
+        "typing",
+        "announcement",
+        "description",
+        "embedded",
+        "padded",
+        "address",
+        "riddled",
+        "analyst",
+        "anarchy",
+        "flower",
+    ] {
+        assert_eq!(simulate_typing(word), word);
+        assert_eq!(simulate_typing_fallback(word), word);
+    }
+}
+
+#[test]
+fn delayed_mark_is_released_on_the_first_invalid_key() {
+    let mut cfg = ClakConfig::default();
+    cfg.spelling.auto_restore_english = false;
+    cfg.spelling.free_marking = true;
+    for restore in [false, true] {
+        cfg.spelling.auto_restore = restore;
+        let mut ctx = ClakContext::new(Method::Telex);
+        ctx.apply_config(&cfg);
+        for (keys, expected) in [
+            ("emer", "ểm"),
+            ("emerg", "emerg"),
+            ("ener", "ển"),
+            ("energ", "ểng"),
+            ("energy", "energy"),
+            ("ama", "âm"),
+            ("amaz", "amaz"),
+        ] {
+            ctx.reset();
+            assert_eq!(type_into_document(&mut ctx, keys), expected, "{keys}");
+        }
+    }
+}
+
+#[test]
+fn english_with_adjacent_hook_respects_spelling_restore() {
+    let mut cfg = ClakConfig::default();
+    cfg.spelling.auto_restore = true;
+    cfg.spelling.auto_restore_english = false;
+    cfg.spelling.free_marking = true;
+    let mut ctx = ClakContext::new(Method::Telex);
+    ctx.apply_config(&cfg);
+    for keys in ["brown", "crown", "flower"] {
+        ctx.reset();
+        assert_eq!(type_into_document(&mut ctx, keys), keys);
     }
 }

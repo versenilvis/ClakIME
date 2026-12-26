@@ -67,6 +67,25 @@ TEST_F(RegressionCorpusTest, DelayedRoofCommitsDirectlyAndRecoversEnglish) {
     EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
 }
 
+TEST_F(RegressionCorpusTest, ProtoNeverStartsAReplacementOrPreedit) {
+    for (bool surrounding : {true, false}) {
+        MockInputContext ic(instance_->inputContextManager(), "codex-desktop");
+        ic.setSurroundingEnabled(surrounding);
+        ic.auto_update_surrounding = surrounding;
+        if (surrounding) ic.setSurrounding("", 0, 0);
+        ime::ClakState state(engine_.get(), &ic);
+        std::string expected;
+        for (char key : std::string("proto protocol prototype ")) {
+            expected += key;
+            ic.typeChar(key, &state);
+            EXPECT_FALSE(state.isDeleting());
+            EXPECT_TRUE(ic.deletions.empty());
+            EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
+            if (surrounding) EXPECT_EQ(ic.surroundingText().text(), expected);
+        }
+    }
+}
+
 TEST(SurroundingWindow, IntermittentTrailingLettersTriggerFallback) {
     ime::SurroundingVerifier verifier;
     verifier.setExpectation("đươ", 1, "ợ");

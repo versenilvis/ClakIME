@@ -1570,12 +1570,15 @@ fn delayed_initial_roof_accepts_dictionary_words_and_releases_english() {
             ("anra", "ẩn"),
             ("anars", "ấn"),
             ("anarz", "ân"),
+            ("emer", "ểm"),
+            ("ener", "ển"),
+            ("enger", "ểng"),
         ] {
             assert_eq!(convert(keys), expected, "{keys}");
         }
         for word in [
-            "amaz", "amazing", "amateur", "anal", "enem", "emer", "ener", "ava", "avatar", "avata",
-            "anarchy", "analyst", "analysis", "analyze", "amazon", "enemy", "anatomy",
+            "amaz", "amazing", "amateur", "anal", "enem", "ava", "avatar", "avata", "anarchy",
+            "analyst", "analysis", "analyze", "amazon", "enemy", "anatomy",
         ] {
             assert_eq!(convert(word), word, "{word}");
         }
