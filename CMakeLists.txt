@@ -209,6 +209,23 @@ set(CLAK_SOURCES
     src/frontends/fcitx5/engine.cpp
 )
 
+option(CLAK_WAYLAND_VK "Build experimental Fcitx5 Wayland virtual keyboard" ON)
+if(CLAK_WAYLAND_VK AND PKG_CONFIG_FOUND)
+    pkg_check_modules(CLAK_VK QUIET IMPORTED_TARGET wayland-client xkbcommon)
+    find_program(CLAK_SCANNER wayland-scanner)
+    find_path(CLAK_WL_MODULE fcitx-module/wayland/wayland_public.h PATH_SUFFIXES Fcitx5/Module)
+    if(CLAK_VK_FOUND AND CLAK_SCANNER AND CLAK_WL_MODULE)
+        set(VK_XML "${CMAKE_CURRENT_SOURCE_DIR}/src/frontends/fcitx5/protocols/virtual-keyboard-unstable-v1.xml")
+        add_custom_command(OUTPUT clak-vk.h clak-vk.c
+            COMMAND ${CLAK_SCANNER} client-header ${VK_XML} clak-vk.h
+            COMMAND ${CLAK_SCANNER} private-code ${VK_XML} clak-vk.c
+            DEPENDS ${VK_XML} VERBATIM)
+        list(APPEND CLAK_SOURCES src/frontends/fcitx5/wayland_keyboard.cpp clak-vk.c clak-vk.h)
+        set(CLAK_VK_LIB PkgConfig::CLAK_VK)
+        add_compile_definitions(CLAK_HAVE_WAYLAND_VK)
+    endif()
+endif()
+
 add_library(clak_core OBJECT ${CLAK_SOURCES})
 set_target_properties(clak_core PROPERTIES
     POSITION_INDEPENDENT_CODE ON
@@ -234,6 +251,7 @@ if(_fcitx5_core_incs)
 endif()
 
 target_include_directories(clak_core PUBLIC
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src/frontends/fcitx5
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
@@ -242,6 +260,7 @@ target_include_directories(clak_core PUBLIC
 )
 target_link_libraries(clak_core PUBLIC
     clak_platform
+    ${CLAK_VK_LIB}
     Fcitx5::Core
 )
 if(TARGET PkgConfig::Fcitx5Module)
@@ -264,6 +283,7 @@ target_include_directories(clak PRIVATE
 
 target_link_libraries(clak PRIVATE
     clak_platform
+    ${CLAK_VK_LIB}
     Fcitx5::Core
 )
 

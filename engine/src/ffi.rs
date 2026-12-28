@@ -907,6 +907,14 @@ pub unsafe extern "C" fn clak_session_on_backspace_received(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn clak_session_take_keyboard_edit(
+    session: *mut session::ClakSession,
+    erased: usize,
+) -> bool {
+    unsafe { session.as_mut() }.is_some_and(|s| s.take_keyboard_edit(erased))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn clak_session_on_sentinel_received(
     session: *mut session::ClakSession,
     timestamp_us: u64,

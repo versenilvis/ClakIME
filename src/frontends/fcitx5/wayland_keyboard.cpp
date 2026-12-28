@@ -1,0 +1,220 @@
+#include "wayland_keyboard.h"
+#include "clak-vk.h"
+#include "platform/log.h"
+
+#include <fcitx-module/wayland/wayland_public.h>
+#include <fcitx/addonmanager.h>
+#include <fcitx/instance.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx-utils/utf8.h>
+#include <xkbcommon/xkbcommon.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <cstring>
+#include <string_view>
+#include <unordered_map>
+
+namespace clak::vk {
+namespace {
+// A fixed keymap: the compositor may publish it to other clients. Never put
+// typed words or a dynamically selected subset of their characters in it.
+constexpr std::u32string_view alphabet =
+    U"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    U"àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
+    U"ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ";
+constexpr uint32_t slots[] = {2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 16, 17, 18, 19,
+                              20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37,
+                              38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
+static_assert(alphabet.size() == 186 && alphabet.size() <= 4 * std::size(slots));
+
+std::string buildMap() {
+    std::string codes = "xkb_keymap { xkb_keycodes \"clak\" {minimum=8; maximum=255; <BKSP>=22;";
+    std::string symbols = "xkb_symbols \"clak\" { key <BKSP> { [ BackSpace ] };";
+    for (size_t i = 0; i < std::size(slots); ++i) {
+        const auto name = "<V" + std::to_string(i) + ">";
+        codes += name + "=" + std::to_string(slots[i] + 8) + ";";
+        symbols += "key " + name + " {";
+        for (size_t n = i; n < alphabet.size(); n += std::size(slots)) {
+            char sym[64];
+            if (xkb_keysym_get_name(xkb_utf32_to_keysym(alphabet[n]), sym, sizeof(sym)) <= 0)
+                return {};
+            if (n != i)
+                symbols += ",";
+            symbols += std::string("[") + sym + "]";
+        }
+        symbols += "};";
+    }
+    return codes +
+           "};xkb_types \"clak\" {type \"ONE_LEVEL\" {modifiers=None;};};"
+           "xkb_compatibility \"clak\" {};" +
+           symbols + "};};";
+}
+
+struct Connection {
+    wl_display* display;
+    fcitx::FocusGroup* group;
+    wl_registry* registry;
+    wl_seat* seat = nullptr;
+    zwp_virtual_keyboard_manager_v1* manager = nullptr;
+    zwp_virtual_keyboard_v1* keyboard = nullptr;
+    wl_callback* sync = nullptr;
+    uint32_t seatId = 0, managerId = 0;
+    bool disabled = false;
+
+    Connection(wl_display* d, fcitx::FocusGroup* g)
+        : display(d), group(g), registry(wl_display_get_registry(d)) {
+        static const wl_registry_listener listener = {
+            [](void* data, wl_registry* reg, uint32_t id, const char* name, uint32_t) {
+                auto& c = *static_cast<Connection*>(data);
+                if (!strcmp(name, "wl_seat")) {
+                    if (c.seat) {
+                        c.disabled = true;
+                        return;
+                    }
+                    c.seatId = id;
+                    c.seat = static_cast<wl_seat*>(wl_registry_bind(reg, id, &wl_seat_interface, 1));
+                    static const wl_seat_listener seatListener = {[](void*, wl_seat*, uint32_t) {}, nullptr};
+                    if (c.seat)
+                        wl_seat_add_listener(c.seat, &seatListener, nullptr);
+                } else if (!strcmp(name, "zwp_virtual_keyboard_manager_v1")) {
+                    c.managerId = id;
+                    c.manager = static_cast<zwp_virtual_keyboard_manager_v1*>(
+                        wl_registry_bind(reg, id, &zwp_virtual_keyboard_manager_v1_interface, 1));
+                }
+                if (c.manager && c.seat && !c.keyboard)
+                    c.ready();
+            },
+            [](void* data, wl_registry*, uint32_t id) {
+                auto& c = *static_cast<Connection*>(data);
+                if (id == c.seatId || id == c.managerId)
+                    c.disabled = true;
+            }};
+        if (registry)
+            wl_registry_add_listener(registry, &listener, this);
+    }
+
+    ~Connection() {
+        if (sync)
+            wl_callback_destroy(sync);
+        if (keyboard)
+            zwp_virtual_keyboard_v1_destroy(keyboard);
+        if (manager)
+            zwp_virtual_keyboard_manager_v1_destroy(manager);
+        if (seat)
+            wl_seat_destroy(seat);
+        if (registry)
+            wl_registry_destroy(registry);
+    }
+
+    bool ready() {
+        if (disabled || !seat || !manager || wl_display_get_error(display))
+            return false;
+        if (keyboard)
+            return !sync;
+        const auto& map = keymap();
+        if (map.empty())
+            return false;
+        const int fd = memfd_create("clak-vk", MFD_CLOEXEC);
+        if (fd < 0)
+            return false;
+        const size_t len = map.size() + 1;
+        if (write(fd, map.c_str(), len) == static_cast<ssize_t>(len)) {
+            keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(manager, seat);
+            if (keyboard) {
+                zwp_virtual_keyboard_v1_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, len);
+                sync = wl_display_sync(display);
+                static const wl_callback_listener done = {[](void* data, wl_callback* cb, uint32_t) {
+                    wl_callback_destroy(cb);
+                    static_cast<Connection*>(data)->sync = nullptr;
+                    utils::clakLog("[VK] keymap dispatched");
+                }};
+                if (!sync || wl_callback_add_listener(sync, &done, this))
+                    disabled = true;
+            }
+        }
+        close(fd);
+        // Let Fcitx dispatch the sync callback. Never nest a Wayland roundtrip.
+        return false;
+    }
+};
+} // namespace
+
+const std::string& keymap() {
+    static const auto map = buildMap();
+    return map;
+}
+
+std::vector<Stroke> plan(size_t erased, const std::string& text) {
+    if (!erased || erased > 16 || text.empty() || text.size() > 64 || !fcitx::utf8::validate(text))
+        return {};
+    std::vector<Stroke> keys(erased, Stroke{14, 0});
+    auto it = text.begin();
+    while (it != text.end()) {
+        uint32_t cp;
+        it = fcitx::utf8::getNextChar(it, text.end(), &cp);
+        const auto index = alphabet.find(cp);
+        if (index == alphabet.npos || keys.size() >= 32)
+            return {};
+        keys.push_back({slots[index % std::size(slots)], static_cast<uint32_t>(index / std::size(slots))});
+    }
+    return keys;
+}
+
+struct Keyboard::Impl {
+    std::unordered_map<wl_display*, std::unique_ptr<Connection>> connections;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionCreated>> created;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionClosed>> closed;
+};
+
+Keyboard::Keyboard(fcitx::Instance* instance) {
+    const char* mode = getenv("CLAK_WAYLAND_VK");
+    if (!mode || strcmp(mode, "1") || !getenv("HYPRLAND_INSTANCE_SIGNATURE"))
+        return;
+    auto* wayland = instance->addonManager().addon("wayland", false);
+    if (!wayland)
+        return;
+    impl_ = std::make_unique<Impl>();
+    impl_->created = wayland->call<fcitx::IWaylandModule::addConnectionCreatedCallback>(
+        [this](const std::string&, wl_display* display, fcitx::FocusGroup* group) {
+            impl_->connections[display] = std::make_unique<Connection>(display, group);
+        });
+    impl_->closed = wayland->call<fcitx::IWaylandModule::addConnectionClosedCallback>(
+        [this](const std::string&, wl_display* display) { impl_->connections.erase(display); });
+    utils::clakLog("[VK] enabled for Hyprland");
+}
+Keyboard::~Keyboard() = default;
+
+bool Keyboard::replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now) {
+    if (!impl_ || !ic.frontend() || !ic.hasFocus() || !ic.focusGroup() ||
+        std::string_view(ic.frontend()) != "wayland_v2")
+        return false;
+    for (const auto& item : impl_->connections) {
+        auto& c = *item.second;
+        if (c.group != ic.focusGroup() || !c.ready())
+            continue;
+        const auto count = clak_session_expected_backspaces(session);
+        if (count < 2)
+            return false;
+        const auto keys = plan(count - 1, clak_session_pending_commit(session));
+        if (keys.empty() || !clak_session_take_keyboard_edit(session, count - 1))
+            return false;
+
+        // All checks precede the first event. Never retry a partially sent edit.
+        uint32_t group = 0;
+        zwp_virtual_keyboard_v1_modifiers(c.keyboard, 0, 0, 0, group);
+        for (auto key : keys) {
+            if (group != key.group) {
+                group = key.group;
+                zwp_virtual_keyboard_v1_modifiers(c.keyboard, 0, 0, 0, group);
+            }
+            zwp_virtual_keyboard_v1_key(c.keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
+            zwp_virtual_keyboard_v1_key(c.keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
+        }
+        if (group)
+            zwp_virtual_keyboard_v1_modifiers(c.keyboard, 0, 0, 0, 0);
+        return true;
+    }
+    return false;
+}
+} // namespace clak::vk

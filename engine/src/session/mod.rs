@@ -557,6 +557,37 @@ impl ClakSession {
         self.prepare_command_list()
     }
 
+    // Transfer a fresh, complete edit to a synchronous keyboard backend.
+    // No sentinel, replay or second text commit is needed on this path.
+    pub fn take_keyboard_edit(&mut self, erased: usize) -> bool {
+        if !self.key_buffer.is_empty()
+            || !self.last_autofix_delete.as_bytes().is_empty()
+            || erased == 0
+        {
+            return false;
+        }
+        match &self.state {
+            SessionState::Deleting {
+                reason: DeletionReason::Uinput,
+                expected_backspaces,
+                received_backspaces: 0,
+                real_delete_count,
+                pending_commit,
+                ..
+            } if *real_delete_count == erased
+                && *expected_backspaces == erased + 1
+                && !pending_commit.is_empty() => {}
+            _ => return false,
+        }
+        self.pending_commit_cache = CString::default();
+        self.state = if self.ctx.is_composing() {
+            SessionState::Composing
+        } else {
+            SessionState::Idle
+        };
+        true
+    }
+
     pub fn on_backspace_received(&mut self) -> bool {
         if let SessionState::Deleting {
             expected_backspaces,

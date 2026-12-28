@@ -15,6 +15,9 @@
 #include <functional>
 #include <vector>
 #include "state.h"
+#ifdef CLAK_HAVE_WAYLAND_VK
+#include "wayland_keyboard.h"
+#endif
 
 namespace clak {
 namespace mouse {
@@ -55,6 +58,10 @@ public:
 
     fcitx::Instance* instance() { return instance_; }
 
+#ifdef CLAK_HAVE_WAYLAND_VK
+    vk::Keyboard& keyboard() { return keyboard_; }
+#endif
+
     void loadConfig();
     void setupConfigWatcher();
     const ClakConfig* config() const { return config_; }
@@ -79,6 +86,9 @@ public:
 
 private:
     fcitx::Instance* instance_;
+#ifdef CLAK_HAVE_WAYLAND_VK
+    vk::Keyboard keyboard_{instance_};
+#endif
     fcitx::FactoryFor<ime::ClakState> factory_;
 
     ClakConfig* config_{nullptr};

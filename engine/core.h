@@ -208,6 +208,8 @@ ClakSessionCommandList clak_session_switch_to_forward_fallback(
 bool clak_session_on_backspace_received(
     ClakSession *session);
 
+bool clak_session_take_keyboard_edit(ClakSession *session, size_t erased);
+
 ClakSessionCommandList clak_session_on_sentinel_received(
     ClakSession *session,
     uint64_t timestamp_us);

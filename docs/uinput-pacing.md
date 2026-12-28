@@ -57,3 +57,11 @@ Phản hồi chỉ xác nhận phím đã quay lại frontend. Clak không đọ
     - Terminal tích hợp bên trong IDE chạy bằng thư viện JavaScript `xterm.js` trên nền Web DOM / Canvas. `xterm.js` hoàn toàn bỏ qua lệnh `delete_surrounding_text` của Wayland. Chuyển sang Uinput với pacing 15ms/4ms giúp bash/zsh trong terminal tích hợp xóa và chèn ký tự chuẩn xác 100%, không bị lỗi lặp chữ `irỉ` hay `ỉi`
 4. **Chèn con trỏ giữa từ trên Web Browser**:
     - Khi con trỏ chuột cắm vào giữa các từ có sẵn trong văn bản trên trình duyệt web, giao thức Wayland `delete_surrounding_text` dễ bị lỗi lệch offset của Blink. Tự động chuyển sang Uinput giúp xóa lùi và thay thế chính xác mà không làm hỏng văn bản xung quanh
+
+## 4. Thử Virtual Keyboard trên Hyprland với Fcitx5
+
+Khi chạy Fcitx5 trực tiếp, dùng `CLAK_WAYLAND_VK=1 just restart` để bật cho lần chạy này. Dùng `just restart` để quay lại mặc định nếu biến chưa được đặt trong môi trường. Có thể bỏ hẳn phần này khi biên dịch bằng `-DCLAK_WAYLAND_VK=OFF`.
+
+Trong ngữ cảnh `wayland_v2` đang có focus, Clak có thể thay một lượt uinput bằng chuỗi Backspace và phím chữ trên cùng bàn phím ảo. Ví dụ, khi gõ `aa`, Clak gửi Backspace rồi gửi phím mang ký tự `â`. Đường này dùng kết nối Wayland của Fcitx5, không cần quyền mở `/dev/uinput` và không dùng preedit. Khi bật log, tìm `layer=wayland-vk` để biết lượt nào thực sự dùng đường này.
+
+Clak kiểm tra cả chuỗi với bảng phím cố định trước khi xóa. Nếu bảng phím chưa sẵn sàng, có vùng chọn, đang xử lý gợi ý địa chỉ hoặc gặp ký tự ngoài bảng, Clak giữ cách xử lý cũ. Đường dự phòng vẫn có thể dùng uinput. Ứng dụng nhận từng phím riêng và có thể bỏ qua bảng phím. Clak không gửi lại sau khi đã phát phím để tránh xóa hoặc chèn hai lần.

@@ -487,6 +487,25 @@ bool ClakState::handleKey(const fcitx::Key& key) {
             break;
         }
     }
+#ifdef CLAK_HAVE_WAYLAND_VK
+    // Only change the transport of an ordinary, unselected word edit.
+    // Keep completion, password, shortcut and custom deletion paths intact.
+    if (emitted_uinput && engine_ && ic_ && !is_selection_deletion_ &&
+        !is_address_bar && !ardia_direct && !clear_completion && !autofill_extra && !has_ctrl_alt &&
+        !flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
+        !key.states().test(fcitx::KeyState::Shift) &&
+        engine_->keyboard().replace(*ic_, rust_session_, now_us)) {
+        pacing_engine_.resetEditor();
+        word_used_uinput_ = true;
+        uncommitted_forward_count_ = 0;
+        last_text_len_ = 0;
+        verifier_.clearPending();
+        hotkey_handler_.clearAutofix();
+        logLatency(op_group_, op_start_us_, "REPLACE", "wayland-vk");
+        op_start_us_ = 0;
+        return true;
+    }
+#endif
     if (emitted_uinput) {
         if (clear_completion) doCommitString(" ");
         uinput_group_ = pgroup;
