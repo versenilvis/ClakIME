@@ -1683,3 +1683,155 @@ TEST_F(ClakStateTest, EditSchedulerStopsDrainingWhenAnotherEditStarts) {
     EXPECT_EQ(state.bufferedKeysCount(), 0u);
 }
 } // namespace clak::test
+
+namespace clak::test {
+using ime::EditMode;
+
+class EditFeedback : public ::testing::Test {
+protected:
+    ime::EditWait wait;
+    fcitx::SurroundingText field;
+    uint64_t time = 1000;
+
+    void begin(bool trusted = true) {
+        time += 50000;
+        field.setText("🙂tie", 4, 4);
+        wait.startKeyboard(field, 2, "iế", time, trusted);
+    }
+    uint64_t report(const std::string& text, unsigned cursor, uint64_t elapsed) {
+        field.setText(text, cursor, cursor);
+        wait.report(field);
+        return wait.remaining(field, time + elapsed);
+    }
+    void success(uint64_t elapsed = 2000) {
+        begin();
+        EXPECT_EQ(report("🙂tiế", 4, elapsed), 0u);
+    }
+};
+
+TEST_F(EditFeedback, StartsInBurstAndOnlySpeedsUpOnVerifiedEdits) {
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    for (int i = 0; i < 4; ++i) success();
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    success();
+    EXPECT_EQ(wait.mode(), EditMode::Fast);
+    success(11000);
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    begin();
+    EXPECT_GT(wait.remaining(field, time), 11000u);
+}
+
+TEST_F(EditFeedback, IdleConfirmationDoesNotRewardTransientText) {
+    begin();
+    field.setText("🙂tiế", 4, 4);
+    wait.report(field);
+    EXPECT_GT(wait.remaining(field, time + 1000, true), 0u);
+    EXPECT_EQ(report("🙂tieiế", 6, 38000), 0u);
+    EXPECT_EQ(wait.mode(), EditMode::Paced);
+}
+
+TEST_F(EditFeedback, DeletionBeforeInsertionIsNotAnError) {
+    begin();
+    EXPECT_GT(report("🙂t", 2, 13000), 0u);
+    EXPECT_EQ(report("🙂tiế", 4, 24000), 0u);
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_FALSE(wait.fallback());
+}
+
+TEST_F(EditFeedback, DuplicateOrMissingInsertionSlowsDownThenRecovers) {
+    begin();
+    EXPECT_EQ(report("🙂tieiế", 6, 37000), 0u);
+    EXPECT_EQ(wait.mode(), EditMode::Paced);
+    begin();
+    EXPECT_EQ(report("🙂t", 2, 37000), 0u);
+    EXPECT_FALSE(wait.fallback());
+    for (int i = 0; i < 5; ++i) success(9000);
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    for (int i = 0; i < 5; ++i) success();
+    EXPECT_EQ(wait.mode(), EditMode::Fast);
+}
+
+TEST_F(EditFeedback, FallbackIsTemporaryAndLocalToTheField) {
+    for (int i = 0; i < 3; ++i) {
+        begin();
+        EXPECT_EQ(report("🙂t", 2, 36000), 0u);
+    }
+    ime::EditWait other;
+    EXPECT_FALSE(other.fallback());
+    EXPECT_EQ(other.mode(), EditMode::Burst);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(wait.fallback());
+        wait.usedFallback();
+    }
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.mode(), EditMode::Paced);
+}
+
+TEST_F(EditFeedback, FrozenOrSilentFieldsStayBoundedWithoutSwitchingBackend) {
+    for (int i = 0; i < 8; ++i) {
+        begin();
+        if (i > 1) EXPECT_EQ(wait.remaining(field, time), 8000u);
+        if (i % 2) wait.report(field);
+        EXPECT_EQ(wait.remaining(field, time + 21000), 0u);
+    }
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_FALSE(wait.fallback());
+}
+
+TEST_F(EditFeedback, StalePrefixAndUntrustedSnapshotsCannotTeachFastOrFallback) {
+    for (int i = 0; i < 6; ++i) {
+        begin();
+        EXPECT_GT(report("🙂xiế", 4, 1000), 0u);
+        EXPECT_EQ(wait.remaining(field, time + 21000), 0u);
+        begin(false);
+        EXPECT_EQ(report("🙂tiế", 4, 1000), 0u);
+        begin(false);
+        EXPECT_EQ(report("🙂t", 2, 40000), 0u);
+    }
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_FALSE(wait.fallback());
+}
+
+TEST_F(EditFeedback, FixedModeKeepsBurstAndTheStartingBudget) {
+    wait.setAdaptive(false);
+    for (int i = 0; i < 8; ++i) success();
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 12000u);
+    EXPECT_EQ(report("🙂t", 2, 40000), 0u);
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+}
+
+TEST_F(EditFeedback, NoUinputRequiredToRecoverAfterBadFeedback) {
+    wait.syncFailed();
+    success();
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.mode(), EditMode::Paced);
+}
+
+TEST_F(ClakStateTest, ANewFocusStartsWithFreshBurstState) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    // Context reset is also the lifetime boundary of any paced delivery.
+    ime::ClakState state(engine_.get(), &ic);
+    auto& wait = state.editWait();
+    wait.syncFailed();
+    wait.startKeyboard(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC), false);
+    ASSERT_TRUE(ic.typeChar('n', &state));
+    state.onFocusChanged();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_FALSE(wait.active());
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+}
+
+TEST_F(EditFeedback, SyncTimeoutIsNotProofOfAnEditorFailure) {
+    for (int i = 0; i < 5; ++i) success();
+    wait.syncLate();
+    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_FALSE(wait.fallback());
+    wait.syncFailed();
+    EXPECT_TRUE(wait.fallback());
+}
+} // namespace clak::test

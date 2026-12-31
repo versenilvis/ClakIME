@@ -22,12 +22,22 @@ struct Stroke {
 const std::string& keymap();
 std::vector<Stroke> plan(size_t erased, const std::string& text);
 
+// Connection callbacks never reference the input context or a timer.
+struct Delivery {
+    std::vector<Stroke> keys;
+    size_t next = 0;
+    uint64_t resume = 0, timeout = 0;
+    std::shared_ptr<bool> synced;
+    bool pending() const { return bool(synced); }
+};
+
 class Keyboard {
   public:
     explicit Keyboard(fcitx::Instance* instance);
     ~Keyboard();
     bool available(fcitx::InputContext& ic) const;
-    bool replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now, ime::EditWait& wait);
+    bool replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now, ime::EditWait& wait, Delivery& delivery);
+    uint64_t advance(fcitx::InputContext& ic, ime::EditWait& wait, Delivery& delivery, uint64_t now, bool flush);
 
   private:
     struct Impl;

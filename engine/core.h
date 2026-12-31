@@ -147,6 +147,7 @@ typedef void ClakSession;
 #define CLAK_DELETION_CUSTOM             2
 #define CLAK_DELETION_FORWARD_BS         3
 #define CLAK_DELETION_COMMITTED_DEL      4
+#define CLAK_DELETION_MATCHED_SURROUNDING 5
 
 #define CLAK_TIMER_SAFETY    1
 #define CLAK_TIMER_COMMIT    2

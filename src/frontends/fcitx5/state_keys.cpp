@@ -293,6 +293,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     is_address_bar_fix_ = is_address_bar;
     const bool completion = ardia_palette || is_address_bar || has_autofill_selection;
     EditField field;
+    edit_wait_.setAdaptive(clak_config_get_adaptive_pacing(engine_->config()));
     field.keyboardReady = keyboard;
     field.selected = is_selection_deletion_;
     field.completion = ardia_direct || has_autofill_selection;
@@ -303,7 +304,12 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     field.custom = profile_->hasCustomDeletion();
     field.surrounding = use_surrounding;
     field.requireKeys = completion || shouldUseUinput(use_surrounding, 0, surr);
-    const auto route = field.route();
+    const auto preferred = field.route();
+    // A bounded fallback applies only to future ordinary keyboard edits.
+    // Never route a selection, a shortcut or an in-flight edit through it.
+    const bool bypass = preferred == EditRoute::Keyboard && !completion && edit_wait_.fallback() &&
+                        uinput::UinputTool::instance().directAvailable();
+    const auto route = bypass ? EditRoute::Uinput : preferred;
     const auto deletion_mode = sessionMode(route);
     const bool clear_completion = ardia_palette && route == EditRoute::Uinput;
     const uint32_t autofill_extra = has_autofill_selection || clear_completion;
@@ -349,7 +355,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         (!is_address_bar || (valid_surr && cursor == surr.cursor() && anchor == cursor &&
                              cursor == utils::utf8CharCount(surr.text()) &&
                              clak_session_matches_keyboard_suffix(rust_session_, surr_text))) &&
-        engine_->keyboard().replace(*ic_, rust_session_, now_us, edit_wait_)) {
+        engine_->keyboard().replace(*ic_, rust_session_, now_us, edit_wait_, delivery_)) {
+        armEditTimer(1000);
         pacing_engine_.resetEditor();
         word_used_uinput_ = false;
         uncommitted_forward_count_ = 0;
@@ -371,6 +378,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         else pacing_engine_.resetEditor();
     }
     if (batch) {
+        if (bypass) edit_wait_.usedFallback();
         timing = prepareUinput(now_us, batch, readable, completion || ardia_direct, clear_completion);
         const auto& [pacing, pre_delay] = timing;
         // Hidden inline completion consumes the first Backspace.
@@ -699,7 +707,7 @@ void ClakState::dispatchKey(fcitx::KeyEvent& keyEvent) {
                         return;
                     }
                     // A repeat tick is generated locally, outside keyEvent().
-                    if (!deferred_keys_.empty() ||
+                    if (edit_wait_.watching() || !deferred_keys_.empty() ||
                         edit_wait_.remaining(ic_->surroundingText(), fcitx::now(CLOCK_MONOTONIC))) return;
                     if (!handleKey(toFcitxKey(k))) {
                         if (!k.utf8.empty()) {

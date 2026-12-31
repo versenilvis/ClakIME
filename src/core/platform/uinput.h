@@ -36,6 +36,7 @@ public:
 
     static UinputTool& instance();
 
+    bool directAvailable() const { return direct_fd_ >= 0 || bool(mock_handler_); }
     bool send_backspace(size_t count, uint32_t post_delay_ms = 0, uint32_t pre_delay_ms = 0, uint32_t gap_ms = 0, uint32_t hold_us = config::kDefaultUinputHoldUs, size_t window = 0);
     bool send_select(size_t count);
     ShiftModifierState getShiftModifierState() const;

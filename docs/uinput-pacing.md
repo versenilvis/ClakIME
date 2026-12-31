@@ -65,6 +65,35 @@ Clak kiểm tra cả chuỗi với bảng phím cố định trước khi xóa. 
 
 ### Hàng đợi chung cho WVK và sửa văn bản quanh con trỏ
 
-Mỗi ngữ cảnh nhập có một [hàng đợi](../src/frontends/fcitx5/edit_scheduler.cpp). Phím đến trong khi chờ được phát lại theo thứ tự qua cùng hàm xử lý phím. Nếu một phím tạo lượt thay mới, hàng đợi chờ phản hồi của lượt mới. Backspace ở đầu ô chỉ đặt lại từ đang gõ và giữ các phím đã nhận sau nó. Các lượt uinput đang chờ phím chốt vẫn dùng bộ đệm trong engine Rust. Clak chỉ đặt timer khi phím mới đến trong lúc chờ kết quả thay chữ. Nếu ứng dụng báo đúng phần chữ vừa chèn và vị trí con trỏ, phím chờ được xử lý sớm. Clak kiểm tra lại sau tối đa 2 ms mỗi lượt. Giới hạn chờ khởi đầu là 12 ms, điều chỉnh trong khoảng 6–20 ms khi có dữ liệu để đối chiếu. Nếu không thể đối chiếu, giới hạn là 8 ms. Hết hạn thì Clak tiếp tục xử lý phím, không xóa lại.
+Mỗi ngữ cảnh nhập có một [hàng đợi](../src/frontends/fcitx5/edit_scheduler.cpp). Phím đến trong khi chờ được phát lại theo thứ tự qua cùng hàm xử lý phím. Nếu một phím tạo lượt thay mới, hàng đợi chờ phản hồi của lượt mới. Backspace ở đầu ô chỉ đặt lại từ đang gõ và giữ các phím đã nhận sau nó. Các lượt uinput đang chờ phím chốt vẫn dùng bộ đệm trong engine Rust.
+
+### Phản hồi của ô nhập trên WVK
+
+Mỗi ngữ cảnh bắt đầu ở **Burst**. [Bộ phát WVK](../src/frontends/fcitx5/wayland_keyboard.cpp) cấp dấu thời gian riêng cho từng lần nhấn và nhả. Callback `wl_display_sync` chỉ cho biết compositor đã xử lý các yêu cầu trước đó. Clak theo dõi thêm chữ trước con trỏ và vị trí con trỏ kể cả khi chưa có phím mới. Khi ô nhập báo khớp trong 4 ms đầu và chưa có phím chờ, Clak kiểm tra lại ở mốc 4 ms để tránh học từ trạng thái tạm thời. Cơ chế này dùng chung cho các ô nhập, không tra tên website để chọn nhịp.
+
+| Chế độ | Cách phát | Khi nào đổi |
+|---|---|---|
+| Burst | Phát cả lượt, đồng bộ bất đồng bộ một lần | Sau 5 lượt liên tiếp khớp trong 6 ms, thử Fast |
+| Fast | Phát cả lượt, bỏ bước đồng bộ compositor, vẫn kiểm tra kết quả | Quay về Burst nếu chậm hoặc thiếu bằng chứng |
+| Paced | Chờ đồng bộ và ít nhất 2 ms sau mỗi Backspace, giãn các chữ 1 ms và đồng bộ cuối lượt | Sau 5 lượt khớp liên tiếp, thử lại Burst |
+
+Clak kiểm tra lại sau tối đa 2 ms mỗi lượt. Thời gian chờ phản hồi của ô nhập tính từ lúc gửi phím cuối, khởi đầu ở 12 ms và điều chỉnh trong khoảng 6–20 ms. Khi không có dữ liệu đối chiếu hoặc ô nhập liên tục im lặng hay trả dữ liệu cũ, Clak dùng 8 ms. Khi dữ liệu ban đầu khớp chính xác phần cần xóa và kết quả còn thiếu hoặc dư đúng đoạn dự đoán, Clak cho phép tổng cộng 36 ms để tránh nhầm trạng thái trung gian với lỗi. Các giới hạn này là thời điểm đặt timer, không phải cam kết độ trễ của ứng dụng.
+
+Nếu dấu hiệu mất hoặc dư chữ vẫn còn, Clak chuyển sang Paced. Sau 3 lần liên tiếp, nếu có thiết bị uinput sẵn sàng, 3 lượt thay chữ thường tiếp theo đi qua uinput rồi thử lại WVK. Callback đồng bộ trễ riêng lẻ không kích hoạt đường dự phòng. Không phát lại lượt đã gửi. Tắt tùy chọn thích ứng để giữ Burst.
+
+Log `[EDIT]` ghi chế độ hiện tại, kết quả, chế độ tiếp theo, thời gian chờ và số lượt dự phòng còn lại. `confirmed` yêu cầu dữ liệu gốc tin cậy, phần trước con trỏ và vị trí mới khớp. `suffix` chỉ khớp phần đuôi. `silent`, `frozen` và `unverified` không đủ kết luận sai chữ. `missing` và `duplicate` mô tả dữ liệu ứng dụng báo ở cuối thời gian chờ.
 
 Khi các chữ cái đến cách nhau dưới 40 ms trên đường WVK, Clak tiếp tục từ đang gõ bằng trạng thái trong engine để tránh dựng lại từ theo dữ liệu cũ. Vùng chọn và thanh địa chỉ vẫn dùng các kiểm tra riêng. Khi gặp phím tắt hay di chuyển con trỏ, Clak xử lý các phím đã nhận trước. Khi mất focus hoặc chuyển sang ô nhạy cảm, Clak hủy hàng đợi. Log `[EDIT] queued` và `[EDIT] resume` cho biết số phím đang chờ.
+
+## 5. GNOME Wayland với IBus
+
+Với ô nhập báo được chữ xung quanh, Clak có thể chuyển một lượt uinput sang hai lệnh IBus liên tiếp, xóa đoạn ngay trước con trỏ rồi chèn chữ thay thế. Mutter có thể gom hai lệnh vào cùng một lần cập nhật. Clak không tạo preedit. Log `layer=gnome-surrounding` đánh dấu lượt được chuyển sang cách này.
+
+Clak kiểm tra từng ký tự Unicode cần xóa, yêu cầu vị trí con trỏ thực và bỏ qua vùng chọn, ô nhạy cảm, ứng dụng có cấu hình ép chế độ hoặc trình soạn thảo từng báo sai nhiều lần. Nếu nhận diện được thanh địa chỉ, Clak chỉ thử khi con trỏ ở cuối. Cả hai frontend vẫn có thể mở `/dev/uinput` khi khởi động để chuẩn bị cho các lượt dự phòng.
+
+### Thử nghiệm Ardia trong phiên GNOME
+
+Biến `CLAK_IBUS_ARDIA_TRIAL=1` chỉ bật cho tiến trình IBus đang thử. GNOME Shell có thể không cung cấp tên ứng dụng hoặc loại ô nhập. Vì vậy chế độ này cũng có thể tác động tới các ô nhập khác dùng cùng cấu hình mặc định. Không bật toàn hệ thống.
+
+- Khi không nhận được văn bản xung quanh và Clak vừa chèn một chữ cái, Clak có thể dùng một dấu cách để thay gợi ý ẩn rồi xóa dấu cách cùng phần chữ cũ bằng uinput. Log ghi `clear=1`. Nếu ứng dụng bỏ qua dấu cách thì có nguy cơ xóa thừa một ký tự.
+- Khi ứng dụng gửi văn bản xung quanh và không có vùng chọn, Clak thử gửi Backspace bằng IBus rồi chèn chữ sau 20 ms. Log ghi `layer=forward-bs`. Đường này không có xác nhận ứng dụng đã xóa.

@@ -108,6 +108,7 @@ ClakState::~ClakState() {
 }
 
 void ClakState::reset(bool force) {
+    if (!force && edit_wait_.watching()) return;
     if (force) cancelDeferredKeys();
     resetComposition(force);
 }

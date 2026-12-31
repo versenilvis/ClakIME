@@ -1,6 +1,8 @@
 #include "wayland_keyboard.h"
 #include "clak-vk.h"
 #include "platform/log.h"
+#include "platform/text_utils.h"
+#include <algorithm>
 #include <fcitx-utils/event.h>
 
 #include <fcitx-module/wayland/wayland_public.h>
@@ -60,6 +62,42 @@ struct Connection {
     zwp_virtual_keyboard_manager_v1* manager = nullptr;
     zwp_virtual_keyboard_v1* keyboard = nullptr;
     wl_callback* sync = nullptr;
+    wl_callback* barrier = nullptr;
+    std::shared_ptr<bool> receipt;
+    uint64_t nextStamp = 0;
+
+    void fence() {
+        if (barrier) wl_callback_destroy(barrier);
+        *receipt = false;
+        barrier = wl_display_sync(display);
+        static const wl_callback_listener done = {[](void* data, wl_callback* cb, uint32_t) {
+            auto& c = *static_cast<Connection*>(data);
+            wl_callback_destroy(cb);
+            c.barrier = nullptr;
+            *c.receipt = true;
+        }};
+        if (barrier && wl_callback_add_listener(barrier, &done, this)) {
+            wl_callback_destroy(barrier);
+            barrier = nullptr;
+        }
+    }
+
+    void send(Delivery& d, size_t end, uint64_t now) {
+        nextStamp = std::max(nextStamp, now / 1000);
+        uint32_t group = 0;
+        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
+        while (d.next < end) {
+            const auto key = d.keys[d.next++];
+            if (group != key.group) {
+                group = key.group;
+                zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
+            }
+            zwp_virtual_keyboard_v1_key(keyboard, nextStamp++, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
+            zwp_virtual_keyboard_v1_key(keyboard, nextStamp++, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
+        }
+        if (group) zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
+    }
+
     uint32_t seatId = 0, managerId = 0, inputMethodId = 0;
     bool disabled = false;
 
@@ -98,6 +136,7 @@ struct Connection {
     }
 
     ~Connection() {
+        if (barrier) wl_callback_destroy(barrier);
         if (sync)
             wl_callback_destroy(sync);
         if (keyboard)
@@ -202,32 +241,67 @@ bool Keyboard::available(fcitx::InputContext& ic) const {
     return impl_ && impl_->forContext(ic);
 }
 
-bool Keyboard::replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now, ime::EditWait& wait) {
+bool Keyboard::replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now, ime::EditWait& wait,
+                       Delivery& delivery) {
     auto* connection = impl_ ? impl_->forContext(ic) : nullptr;
-    if (!connection) return false;
-    auto* keyboard = connection->keyboard;
+    if (!connection || delivery.pending()) return false;
     const auto count = clak_session_expected_backspaces(session);
-    if (count < 2)
-        return false;
+    if (count < 2) return false;
     const std::string replacement = clak_session_pending_commit(session);
-    const auto keys = plan(count - 1, replacement);
-    if (keys.empty() || !clak_session_take_keyboard_edit(session, count - 1))
-        return false;
+    auto keys = plan(count - 1, replacement);
+    const auto& before = ic.surroundingText();
+    const bool trusted = before.isValid() && before.cursor() == before.anchor() &&
+        clak_session_matches_keyboard_suffix(session,
+            before.text().substr(0, utils::utf8ByteOffset(before.text(), before.cursor())).c_str());
+    if (keys.empty() || !clak_session_take_keyboard_edit(session, count - 1)) return false;
 
-    // All checks precede the first event. Never retry a partially sent edit.
-    uint32_t group = 0;
-    zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
-    for (auto key : keys) {
-        if (group != key.group) {
-            group = key.group;
-            zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
-        }
-        zwp_virtual_keyboard_v1_key(keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
-        zwp_virtual_keyboard_v1_key(keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
+    wait.startKeyboard(before, count - 1, replacement, now, trusted);
+    if (connection->barrier) {
+        wl_callback_destroy(connection->barrier);
+        connection->barrier = nullptr;
     }
-    if (group)
-        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
-    wait.start(ic.surroundingText(), count - 1, replacement, fcitx::now(CLOCK_MONOTONIC));
+    delivery.keys = std::move(keys);
+    delivery.synced = connection->receipt = std::make_shared<bool>(true);
+    advance(ic, wait, delivery, now, false);
     return true;
+}
+
+uint64_t Keyboard::advance(fcitx::InputContext& ic, ime::EditWait& wait, Delivery& d, uint64_t now, bool flush) {
+    if (!d.pending()) return 0;
+    auto* c = impl_->forContext(ic);
+    if (!c || c->receipt != d.synced) {
+        d = {};
+        wait.cancel();
+        wait.syncFailed();
+        return 0;
+    }
+    // Leave Fcitx in charge of dispatching Wayland. A late callback can
+    // acknowledge only its own batch, never a replacement in a new field.
+    if (!flush && !*d.synced) {
+        if (now < d.timeout && c->barrier) return std::min<uint64_t>(1000, d.timeout - now);
+        if (c->barrier) wait.syncLate();
+        else wait.syncFailed();
+        flush = true;
+    }
+    if (!flush && now < d.resume) return d.resume - now;
+    if (d.next == d.keys.size()) {
+        d = {};
+        return 0;
+    }
+    const bool paced = !flush && wait.mode() == ime::EditMode::Paced;
+    const bool erase = d.keys[d.next].code == 14;
+    c->send(d, paced ? d.next + 1 : d.keys.size(), now);
+    const bool last = d.next == d.keys.size();
+    if (last) wait.sent(now);
+    if (flush || wait.mode() == ime::EditMode::Fast) {
+        d = {};
+        return 0;
+    }
+    if (erase || last) {
+        c->fence();
+        d.timeout = now + 20000;
+    }
+    d.resume = now + (last ? 0 : erase ? 2000 : 1000);
+    return last ? 1000 : d.resume - now;
 }
 } // namespace clak::vk

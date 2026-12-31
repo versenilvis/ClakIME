@@ -6,6 +6,7 @@
 #include "apps/terminal.h"
 #include "config/config.h"
 #include "platform/uinput.h"
+#include "platform/log.h"
 #include "platform/text_utils.h"
 #include "platform/window_info.h"
 
@@ -21,6 +22,20 @@ namespace {
 
 constexpr const char* kMethodNames[] = {"Telex", "VNI", "VIQR", "TeipVNI"};
 constexpr int kMethodCount = 4;
+
+bool isGnomeWayland() {
+    static const bool enabled = [] {
+        if (g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") != 0) return false;
+        const auto* desktops = g_getenv("XDG_CURRENT_DESKTOP");
+        if (!desktops) return false;
+        g_auto(GStrv) names = g_strsplit(desktops, ":", -1);
+        for (auto name = names; *name; ++name) {
+            if (g_ascii_strcasecmp(*name, "GNOME") == 0) return true;
+        }
+        return false;
+    }();
+    return enabled;
+}
 
 bool isValidKeyval(guint keyval) {
     return keyval != 0 && keyval != IBUS_KEY_VoidSymbol;
@@ -253,6 +268,7 @@ void ClakIbusSession::replayBufferedKeys(const std::string& initial_batch) {
 void ClakIbusSession::finishUinputDeletion(uint64_t rtt_us) {
     safety_timer_.reset();
     last_uinput_finish_time_us_ = platform::monotonicNowUs();
+    utils::clakLog("[IBus] ack rtt_us=" + std::to_string(rtt_us));
     pacing_engine_.observeAck(uinput_group_, rtt_us, last_uinput_finish_time_us_);
 
     uint32_t comp_ms = pacing_engine_.isEnabled() ? pacing_engine_.commitCompensation(uinput_group_) : 0;
@@ -293,6 +309,8 @@ void ClakIbusSession::abortUinputDeletion(bool replay_keys) {
 
 void ClakIbusSession::handleSafetyTimeout(uint64_t deadline_us) {
     const uint64_t now_us = platform::monotonicNowUs();
+    utils::clakLog("[IBus] timeout echoes=" + std::to_string(currentBackspaceCount()) +
+                   "/" + std::to_string(expectedBackspaces()));
     pacing_engine_.observeTimerDrift(uinput_group_, deadline_us, now_us);
     pacing_engine_.onIncident(uinput_group_, pacing::IncidentType::PacingStarvation, now_us);
     abortUinputDeletion(true);
@@ -445,12 +463,38 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
         }
     }
 
-    bool valid_surr = surr.isValid() && surr.cursor <= surr.text.size() &&
-                      !verifier_.isRichTextEditor();
-    bool is_draftjs = editor_context_.isDraftJsEditor();
-    bool use_surrounding = currentProfile()->allowsSurroundingText() && valid_surr && !is_draftjs;
+    auto* profile = currentProfile();
 
-    if (verifier_.isPending() && use_surrounding && !editor_context_.isGecko() && !currentProfile()->preventsUinput()) {
+    bool is_draftjs = editor_context_.isDraftJsEditor();
+    guint purpose = 0, hints = 0;
+    const bool gnome = isGnomeWayland() && engine_;
+    if (gnome) ibus_engine_get_content_type(engine_, &purpose, &hints);
+    const bool private_field = purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN ||
+                               (hints & (IBUS_INPUT_HINT_PRIVATE | IBUS_INPUT_HINT_HIDDEN_TEXT));
+    // GNOME Shell supplies a single input context for native Wayland clients.
+    // Empty lines can be placeholders in Chromium editors, not the typed word.
+    const bool shell_context = gnome && (capabilities_ & IBUS_CAP_FOCUS) &&
+        !(capabilities_ & (IBUS_CAP_PROPERTY | IBUS_CAP_AUXILIARY_TEXT | IBUS_CAP_LOOKUP_TABLE));
+    const bool placeholder = shell_context && surr.isValid() && surr.cursor == surr.anchor &&
+        (surr.text.empty() || surr.text == "\n" || surr.text == "\n\n");
+    // Opt-in for the GNOME session where Shell hides Ardia's identity.
+    // Only a newly typed letter may own a hidden completion.
+    const bool shell_trial = shell_context && !private_field && profile_app_mode_ == 0 &&
+        purpose == IBUS_INPUT_PURPOSE_FREE_FORM && !has_ctrl_alt &&
+        g_strcmp0(g_getenv("CLAK_IBUS_ARDIA_TRIAL"), "1") == 0 &&
+        profile->allowsSurroundingText() && !profile->hasCustomDeletion() &&
+        !profile->preventsUinput() && !profile->erasesWithCommittedDel() &&
+        (app == "ardia" || profile->name() == "Chromium-SurroundingText");
+    const bool shell_editor = shell_trial && surr.isValid() && surr.cursor == surr.anchor;
+    const bool valid_surr = surr.isValid() && !shell_editor && !placeholder && surr.cursor <= utils::utf8CharCount(surr.text) &&
+                            !verifier_.isRichTextEditor();
+    const bool gnome_candidate = gnome && !private_field && valid_surr && profile_app_mode_ == 0 &&
+        profile->allowsSurroundingText() && !profile->preventsUinput() &&
+        !profile->hasCustomDeletion() && !has_ctrl_alt && surr.cursor > 0 &&
+        surr.cursor == surr.anchor && !ime::EditorContextDetector::looksLikeUrlAutofill(surr);
+    bool use_surrounding = profile->allowsSurroundingText() && valid_surr && !is_draftjs;
+
+    if (verifier_.isPending() && (use_surrounding || gnome_candidate) && !editor_context_.isGecko() && !currentProfile()->preventsUinput()) {
         std::string actualWord = utils::extractWordBeforeCursor(surr.text, surr.cursor);
         if (actualWord == verifier_.preWord() &&
             (now_us - last_commit_time_us_ < 60000) &&
@@ -489,7 +533,7 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
     }
 
     bool is_browser = apps::isBrowserApp(app);
-    bool is_address_bar = (currentProfile() && currentProfile()->name() == "address-bar") ||
+    bool is_address_bar = purpose == IBUS_INPUT_PURPOSE_URL || profile_is_autofill_ ||
                           (is_browser && (site == "New Tab" || site == "about:blank" || site == "address-bar"));
 
     int32_t deletion_mode = CLAK_DELETION_SURROUNDING;
@@ -501,6 +545,21 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
         deletion_mode = currentProfile()->preventsUinput() ? CLAK_DELETION_FORWARD_BS : CLAK_DELETION_UINPUT;
     }
 
+    // Some native rich editors drop injected backspace echoes. Keep the
+    // whole word on IBus rather than retrying a partially delivered edit.
+    if (shell_editor && deletion_mode == CLAK_DELETION_UINPUT) {
+        deletion_mode = CLAK_DELETION_FORWARD_BS;
+    }
+
+    // GNOME Shell passes the adjacent IBus calls to Mutter, which can batch
+    // them into one text-input-v3 done. Never use inferred caret positions.
+    if ((deletion_mode == CLAK_DELETION_UINPUT ||
+         (shell_context && deletion_mode == CLAK_DELETION_SURROUNDING)) && gnome_candidate &&
+        !verifier_.isRichTextEditor() && cursor == surr.cursor && anchor == surr.anchor &&
+        (!is_address_bar || cursor == utils::utf8CharCount(surr.text))) {
+        deletion_mode = CLAK_DELETION_MATCHED_SURROUNDING;
+    }
+
     bool is_terminal = apps::isTerminalApp(app);
     auto pgroup = pacing::AdaptivePacingEngine::classify(app, site, is_address_bar, is_draftjs, is_terminal);
     apps::UinputPacing pacing = currentProfile()->uinputPacing();
@@ -508,7 +567,8 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
     const bool adaptive_enabled = !cfg || clak_config_get_adaptive_pacing(cfg);
     pacing_engine_.setEnabled(adaptive_enabled);
     pacing_engine_.setCustomMode(cfg && clak_config_get_pacing_preset(cfg) == 3);
-    const bool readable_edit = adaptive_enabled && deletion_mode == CLAK_DELETION_UINPUT &&
+    const bool readable_edit = adaptive_enabled &&
+        (deletion_mode == CLAK_DELETION_UINPUT || deletion_mode == CLAK_DELETION_MATCHED_SURROUNDING) &&
         !is_address_bar && surr.isValid() && surr.cursor == surr.anchor &&
         currentProfile()->allowsSurroundingText() && !ime::EditorContextDetector::looksLikeUrlAutofill(surr);
     if (!readable_edit) pacing_engine_.resetEditor();
@@ -532,7 +592,22 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
         }
     }
 
+    const bool opaque_input = shell_context && !private_field && !valid_surr && profile_app_mode_ == 0 &&
+        !is_terminal && !has_ctrl_alt && currentProfile()->allowsSurroundingText() &&
+        !currentProfile()->hasCustomDeletion() && !currentProfile()->preventsUinput();
+    const bool word_letter = sym < 128 && g_ascii_isalpha(sym);
+    const bool clear_completion = shell_trial && opaque_input && !surr.isValid() &&
+        word_letter && committed_letter_ && deletion_mode == CLAK_DELETION_UINPUT;
+    committed_letter_ = false;
+    if (opaque_input) {
+        pacing.post_delay_ms = std::max(pacing.post_delay_ms, config::kDraftJsPostDelayMs);
+    }
     uint32_t pre_delay = pacing_engine_.calculatePreDelay(pgroup, last_commit_time_us_, now_us);
+    if (clear_completion) {
+        pre_delay = std::max(pre_delay, 10u);
+        pacing.gap_ms = std::max(pacing.gap_ms, 3u);
+        pacing.post_delay_ms = std::max(pacing.post_delay_ms, config::kAddressBarPostDelayMs);
+    }
     uint64_t safety_timeout_us = (deletion_mode == CLAK_DELETION_FORWARD_BS) ? 20000ULL : config::kSafetyTimeoutUs;
 
     auto cmds = clak_session_process_key(
@@ -544,7 +619,7 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
         cursor,
         anchor,
         deletion_mode,
-        0,
+        clear_completion ? 1 : 0,
         pacing.post_delay_ms,
         pre_delay,
         pacing.gap_ms,
@@ -554,7 +629,9 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
 
     if (cmds.count == 1 && cmds.commands[0].cmd_type == CLAK_CMD_FORWARD_KEY) {
         verifier_.clearPending();
-        if (shouldDirectCommitPrintableKey(sym, has_ctrl_alt, now_us) && !key.utf8.empty()) {
+        const bool direct_letter = opaque_input && word_letter;
+        if ((direct_letter || shouldDirectCommitPrintableKey(sym, has_ctrl_alt, now_us)) && !key.utf8.empty()) {
+            committed_letter_ = direct_letter && shell_trial && !surr.isValid();
             doCommitDirect(key.utf8);
             return true;
         }
@@ -565,7 +642,15 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
         return false;
     }
 
-    if (readable_edit) {
+    // A real space replaces the inline selection or appends one character.
+    // Include that character in the same deletion burst, never in a retry.
+    if (clear_completion && cmds.commands[0].cmd_type == CLAK_CMD_EMIT_UINPUT_BACKSPACE) {
+        doCommitDirect(" ");
+    }
+    if (deletion_mode == CLAK_DELETION_MATCHED_SURROUNDING &&
+        cmds.commands[0].cmd_type == CLAK_CMD_DELETE_SURROUNDING) {
+        pacing_engine_.resetEditor();
+    } else if (readable_edit) {
         for (size_t i = 0; i < cmds.count; ++i) {
             const auto& cmd = cmds.commands[i];
             if (cmd.cmd_type == CLAK_CMD_EMIT_UINPUT_BACKSPACE && cmd.count > 1) {
@@ -573,6 +658,22 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
                 pacing_engine_.expectEdit(surr.text, surr.cursor, cmd.count - 1, pending ? pending : "", now_us);
             }
         }
+    }
+    if (!private_field && utils::isLogEnabled()) {
+        const auto& first = cmds.commands[0];
+        const char* layer = first.cmd_type == CLAK_CMD_DELETE_SURROUNDING ?
+            (deletion_mode == CLAK_DELETION_MATCHED_SURROUNDING ? "gnome-surrounding" : "surrounding") :
+            first.cmd_type == CLAK_CMD_EMIT_UINPUT_BACKSPACE ? "uinput" :
+            first.cmd_type == CLAK_CMD_FORWARD_BACKSPACE ? "forward-bs" : "other";
+        utils::clakLog(std::string("[IBus] layer=") + layer + " profile=" + currentProfile()->name() +
+            " trial=" + std::to_string(shell_trial) + " clear=" + std::to_string(clear_completion) +
+            " shell=" + std::to_string(shell_context) + " caps=" + std::to_string(capabilities_) +
+            " purpose=" + std::to_string(purpose) + " empty=" + std::to_string(placeholder) +
+            " browser=" + std::to_string(is_browser) + " ardia=" + std::to_string(app == "ardia") +
+            " url=" + std::to_string(is_address_bar) + " valid=" + std::to_string(surr.isValid()) +
+            " rich=" + std::to_string(verifier_.isRichTextEditor()) +
+            " selection=" + std::to_string(surr.cursor != surr.anchor) +
+            " at_start=" + std::to_string(!surr.cursor) + " count=" + std::to_string(first.count));
     }
     uinput_group_ = pgroup;
     executeSessionCommands(cmds);
@@ -719,13 +820,17 @@ void ClakIbusSession::focusOut() {
     }
     key_buffer_.clear();
     cached_surr_ = {};
-    reset(false);
+    reset(true);
 }
 
 void ClakIbusSession::reset(bool force) {
+    committed_letter_ = false;
     if (force) pacing_engine_.resetEditor();
     if (force && uinput_active_) {
         abortUinputDeletion(false);
+    } else if (force && isDeleting()) {
+        commit_timer_.reset();
+        clak_session_abort_deletion(rust_session_, false);
     }
     if (isDeleting()) return;
     repeat_handler_.cancel();

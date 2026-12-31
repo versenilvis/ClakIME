@@ -12,6 +12,9 @@
 #include "ime/modal_handler.h"
 #include "ime/surrounding_verifier.h"
 #include "edit_wait.h"
+#ifdef CLAK_HAVE_WAYLAND_VK
+#include "wayland_keyboard.h"
+#endif
 #include "ime/adaptive_pacing.h"
 #include "ime/caret_tracker.h"
 #include "ime/editor_context.h"
@@ -89,6 +92,10 @@ private:
     bool released = false;
   };
   EditWait edit_wait_;
+#ifdef CLAK_HAVE_WAYLAND_VK
+  vk::Delivery delivery_;
+#endif
+  void armEditTimer(uint64_t delay);
   std::deque<DeferredKey> deferred_keys_;
   std::unique_ptr<fcitx::EventSourceTime> edit_timer_;
   bool deferKey(fcitx::KeyEvent& event);

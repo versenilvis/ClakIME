@@ -22,6 +22,25 @@ pub const DELETION_UINPUT: i32 = 1;
 pub const DELETION_CUSTOM: i32 = 2;
 pub const DELETION_FORWARD_BS: i32 = 3;
 pub const DELETION_COMMITTED_DEL: i32 = 4;
+pub const DELETION_MATCHED_SURROUNDING: i32 = 5;
+
+// The editor and the engine both count Unicode scalar values, not UTF-8 bytes.
+fn matches_deletion(
+    text: Option<&str>,
+    cursor: usize,
+    anchor: usize,
+    count: usize,
+    deleted: &str,
+) -> bool {
+    let Some(text) = text else { return false };
+    if cursor != anchor || count == 0 || cursor < count || deleted.chars().count() != count {
+        return false;
+    }
+    text.chars()
+        .skip(cursor - count)
+        .take(count)
+        .eq(deleted.chars())
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,7 +421,19 @@ impl ClakSession {
                     return self.prepare_command_list();
                 }
 
-                let mode = if deletion_mode == DELETION_SURROUNDING
+                let mode = if deletion_mode == DELETION_MATCHED_SURROUNDING {
+                    // Only promote an otherwise uinput edit when the original suffix is still visible.
+                    let deleted = self.ctx.deleted_text();
+                    if action.action_type == crate::ime::ACTION_REPLACE
+                        && autofill_extra == 0
+                        && !commit_text.is_empty()
+                        && matches_deletion(surrounding_text, cursor, anchor, real_bs, deleted)
+                    {
+                        DELETION_SURROUNDING
+                    } else {
+                        DELETION_UINPUT
+                    }
+                } else if deletion_mode == DELETION_SURROUNDING
                     && surrounding_text.is_some()
                     && cursor < real_bs
                 {
