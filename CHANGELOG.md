@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.10.4](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.4) - 2026-12-20
+
+### Bug fixes
+
+- Detect frozen Ardia context and intermittent replacement errors ([b2ec7a](https://github.com/versenilvis/ClakIME/commit/b2ec7a28b938167f758b8363597b4bd0c5d8a070))
+- Honor free marking and preserve surrounding text during edits ([65137c](https://github.com/versenilvis/ClakIME/commit/65137cd53deaf20534a60ee1e5d17dc57ead8c33))
+- Apply delayed circumflexes immediately with free marking ([1c87b4](https://github.com/versenilvis/ClakIME/commit/1c87b41a710d399a9c20d40882c35761e76b494d))
+
 ## [v0.10.3](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.3) - 2026-12-17
 
 ### Bug fixes
