@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.11.0](https://github.com/versenilvis/ClakIME/releases/tag/v0.11.0) - 2026-12-31
+
+### Bug fixes
+
+- Keep adaptive replacement delays in Codex chat ([61952d](https://github.com/versenilvis/ClakIME/commit/61952d664c99cf4c976c8b374f3c1c022776a221))
+- Avoid false browser, site and editor detection ([4b34cf](https://github.com/versenilvis/ClakIME/commit/4b34cfafb7bd9719e5a73afb81d66840e86871da))
+- Parse quoted Hyprland titles and distinguish X replies from the Ardia address bar ([1b9d69](https://github.com/versenilvis/ClakIME/commit/1b9d69aba9a28cda226f8e0d007de23c154fa049))
+- Isolate adaptive pacing for Google Docs canvas editors ([8cdf07](https://github.com/versenilvis/ClakIME/commit/8cdf07334b6388871eff25da0a3f774af97b1eea))
+- Preserve English double d sequences with Telex free marking ([48b793](https://github.com/versenilvis/ClakIME/commit/48b79372888fd956cdc8548e6598dcc3a984e856))
+- Distinguish Claude editors and isolate their adaptive pacing ([31c198](https://github.com/versenilvis/ClakIME/commit/31c1988bea4b97238156d15f56d7ad4cafc59649))
+- Avoid held letter and digit keycodes during Wayland replacements ([815bae](https://github.com/versenilvis/ClakIME/commit/815baed08e7ef9b3408c72f029e6a0fa56720e29))
+- Keep edit spacing comparisons compatible with C++17 ([18824f](https://github.com/versenilvis/ClakIME/commit/18824f9f620f691ea81b663cb0f3086165b8fd55))
+- Recognize hidden text with headers older than 1.5.34 ([c918ce](https://github.com/versenilvis/ClakIME/commit/c918ce31825fbeecb068ec950d3551fa2b56ebfc))
+
+### Documentation
+
+- Breaking change — eligible Wayland fields now prefer WVK by default ([6e045b](https://github.com/versenilvis/ClakIME/commit/6e045b8c32e21659a34dd1ed023d9838a89685b9))
+
+### Features
+
+- Pace deletion bursts by echo feedback on Fcitx5 and IBus ([d9fe8f](https://github.com/versenilvis/ClakIME/commit/d9fe8fa69c293bdc56b85100c7fac6c84dcff9a5))
+- Support tone-preserving ông and ôc conversion to ưng and ưc ([ee2f33](https://github.com/versenilvis/ClakIME/commit/ee2f33ff3700650c8c1681f32c7a644b04d4ff7b))
+- Adapt uinput timing to verified edits on Fcitx5 and IBus ([42f191](https://github.com/versenilvis/ClakIME/commit/42f191e7c444d70bdefc92fce2e2e91dd6463049))
+- Send eligible Hyprland edits through an opt-in Wayland virtual keyboard ([2a8b95](https://github.com/versenilvis/ClakIME/commit/2a8b9558c22b7c4f433e6cfc901c3a55ae9c186f))
+- Adapt Wayland edit bursts to field feedback and verify IBus deletions ([f6dc86](https://github.com/versenilvis/ClakIME/commit/f6dc863c509d403e38d8ce6014e38cd17be94006))
+- Adapt Wayland key spacing to field feedback ([99d5fd](https://github.com/versenilvis/ClakIME/commit/99d5fd4676adf7a2f588de07438b30cc88daac91))
+
+### Refactors
+
+- Validate delayed marks by syllable and release invalid continuations ([009ef8](https://github.com/versenilvis/ClakIME/commit/009ef8b946c75c388c345c08b421cfd5bdbe6bdb))
+- Share edit scheduling and route replacements by field capabilities ([a96379](https://github.com/versenilvis/ClakIME/commit/a963791ce0910843939f8dd2ef25eb1113ed3b46))
+
 ## [v0.10.4](https://github.com/versenilvis/ClakIME/releases/tag/v0.10.4) - 2026-12-20
 
 ### Bug fixes
