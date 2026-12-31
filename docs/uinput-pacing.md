@@ -69,6 +69,10 @@ Mỗi ngữ cảnh nhập có một [hàng đợi](../src/frontends/fcitx5/edit_
 
 ### Phản hồi của ô nhập trên WVK
 
+Khi hai bàn phím dùng chung mã evdev, ứng dụng có thể chỉ nhận lần nhả của phím ảo nếu phím vật lý vẫn đang được giữ. Trên Hyprland, hiện tượng này từng làm mất `ọ` khi giữ `N` rồi nhấn `J` trong `chonj`. Tăng thời gian chờ sau khi gửi không khôi phục được lần nhấn đã mất.
+
+Bảng phím WVK dùng 24 mã dấu câu và bàn phím số phụ, tránh toàn bộ phím chữ và hàng số chính. Mỗi mã có bốn nhóm XKB, mỗi nhóm có hai mức chọn bằng Mod3. Clak đưa nhóm và Mod3 về 0 cuối mỗi lần gửi. Cách này vẫn có thể trùng mã nếu người dùng giữ một trong các phím dấu câu hoặc số phụ đó.
+
 Mỗi ngữ cảnh bắt đầu ở **Burst**. [Bộ phát WVK](../src/frontends/fcitx5/wayland_keyboard.cpp) cấp dấu thời gian riêng cho từng lần nhấn và nhả. Callback `wl_display_sync` chỉ cho biết compositor đã xử lý các yêu cầu trước đó. Clak theo dõi thêm chữ trước con trỏ và vị trí con trỏ kể cả khi chưa có phím mới. Khi ô nhập báo khớp trong 4 ms đầu và chưa có phím chờ, Clak kiểm tra lại ở mốc 4 ms để tránh học từ trạng thái tạm thời. Cơ chế này dùng chung cho các ô nhập, không tra tên website để chọn nhịp.
 
 | Chế độ | Cách phát | Khi nào đổi |

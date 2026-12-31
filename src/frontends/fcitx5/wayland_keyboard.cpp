@@ -26,10 +26,15 @@ constexpr std::u32string_view alphabet =
     U"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     U"àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
     U"ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ";
-constexpr uint32_t slots[] = {2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 16, 17, 18, 19,
-                              20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37,
-                              38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
-static_assert(alphabet.size() == 186 && alphabet.size() <= 4 * std::size(slots));
+// Hyprland can drop a press whose evdev code is still held on another
+// keyboard. Reserve the letter and digit rows for Telex and VNI rollover.
+// Use punctuation and keypad keys with two levels per group. Mod3 selects
+// the second level without sending Shift, Ctrl, Alt or Super to the client.
+constexpr uint32_t slots[] = {12, 13, 26, 27, 39, 40, 41, 43, 51, 52, 53, 55,
+                              71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82};
+constexpr uint32_t mod3 = 1u << 5;
+constexpr size_t groupSize = 2 * std::size(slots);
+static_assert(alphabet.size() <= 4 * groupSize);
 
 std::string buildMap() {
     std::string codes = "xkb_keymap { xkb_keycodes \"clak\" {minimum=8; maximum=255; <BKSP>=22;";
@@ -37,19 +42,24 @@ std::string buildMap() {
     for (size_t i = 0; i < std::size(slots); ++i) {
         const auto name = "<V" + std::to_string(i) + ">";
         codes += name + "=" + std::to_string(slots[i] + 8) + ";";
-        symbols += "key " + name + " {";
-        for (size_t n = i; n < alphabet.size(); n += std::size(slots)) {
-            char sym[64];
-            if (xkb_keysym_get_name(xkb_utf32_to_keysym(alphabet[n]), sym, sizeof(sym)) <= 0)
-                return {};
-            if (n != i)
-                symbols += ",";
-            symbols += std::string("[") + sym + "]";
+        symbols += "key " + name + " { type=\"CLAK\"";
+        for (size_t n = i; n < alphabet.size(); n += groupSize) {
+            symbols += ",[";
+            for (size_t level : {n, n + std::size(slots)}) {
+                if (level >= alphabet.size()) break;
+                char sym[64];
+                if (xkb_keysym_get_name(xkb_utf32_to_keysym(alphabet[level]), sym, sizeof(sym)) <= 0)
+                    return {};
+                if (level != n) symbols += ",";
+                symbols += sym;
+            }
+            symbols += "]";
         }
         symbols += "};";
     }
     return codes +
-           "};xkb_types \"clak\" {type \"ONE_LEVEL\" {modifiers=None;};};"
+           "};xkb_types \"clak\" {type \"ONE_LEVEL\" {modifiers=None;};"
+           "type \"CLAK\" {modifiers=Mod3; map[Mod3]=Level2;};};"
            "xkb_compatibility \"clak\" {};" +
            symbols + "};};";
 }
@@ -84,18 +94,19 @@ struct Connection {
 
     void send(Delivery& d, size_t end, uint64_t now) {
         nextStamp = std::max(nextStamp, now / 1000);
-        uint32_t group = 0;
-        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
+        uint32_t group = 0, mods = 0;
+        zwp_virtual_keyboard_v1_modifiers(keyboard, mods, 0, 0, group);
         while (d.next < end) {
             const auto key = d.keys[d.next++];
-            if (group != key.group) {
+            if (group != key.group || mods != key.mods) {
                 group = key.group;
-                zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
+                mods = key.mods;
+                zwp_virtual_keyboard_v1_modifiers(keyboard, mods, 0, 0, group);
             }
             zwp_virtual_keyboard_v1_key(keyboard, nextStamp++, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
             zwp_virtual_keyboard_v1_key(keyboard, nextStamp++, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
         }
-        if (group) zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
+        if (group || mods) zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
     }
 
     uint32_t seatId = 0, managerId = 0, inputMethodId = 0;
@@ -198,7 +209,8 @@ std::vector<Stroke> plan(size_t erased, const std::string& text) {
         const auto index = alphabet.find(cp);
         if (index == alphabet.npos || keys.size() >= 32)
             return {};
-        keys.push_back({slots[index % std::size(slots)], static_cast<uint32_t>(index / std::size(slots))});
+        keys.push_back({slots[index % std::size(slots)], static_cast<uint32_t>(index / groupSize),
+                        index % groupSize >= std::size(slots) ? mod3 : 0u});
     }
     return keys;
 }

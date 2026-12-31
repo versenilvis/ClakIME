@@ -17,6 +17,7 @@ namespace clak::vk {
 struct Stroke {
     uint32_t code; // evdev, not XKB
     uint32_t group;
+    uint32_t mods = 0;
 };
 
 const std::string& keymap();

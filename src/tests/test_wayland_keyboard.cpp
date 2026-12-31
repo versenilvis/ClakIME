@@ -2,6 +2,7 @@
 #include "wayland_keyboard.h"
 #include <fcitx/surroundingtext.h>
 #include <gtest/gtest.h>
+#include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 #include <fcitx-utils/utf8.h>
 
@@ -27,11 +28,17 @@ TEST(WaylandKeyboard, KeymapSurvivesCompositorRoundTrip) {
         ASSERT_GE(keys.size(), 3u);
         std::string result;
         for (size_t i = 0; i < keys.size(); ++i) {
-            xkb_state_update_mask(state, 0, 0, 0, 0, 0, keys[i].group);
+            xkb_state_update_mask(state, keys[i].mods, 0, 0, 0, 0, keys[i].group);
             const auto code = keys[i].code + 8;
             if (i < 2) {
                 EXPECT_EQ(xkb_state_key_get_one_sym(state, code), XKB_KEY_BackSpace);
             } else {
+                // A held Telex or VNI key must never swallow a synthetic press.
+                const auto evdev = keys[i].code;
+                EXPECT_FALSE((evdev >= KEY_1 && evdev <= KEY_0) ||
+                             (evdev >= KEY_Q && evdev <= KEY_P) ||
+                             (evdev >= KEY_A && evdev <= KEY_L) ||
+                             (evdev >= KEY_Z && evdev <= KEY_M)) << text << " code=" << evdev;
                 char buf[8]{};
                 ASSERT_GT(xkb_state_key_get_utf8(state, code, buf, sizeof(buf)), 0);
                 result += buf;
@@ -45,7 +52,7 @@ TEST(WaylandKeyboard, KeymapSurvivesCompositorRoundTrip) {
         it = fcitx::utf8::getNextChar(it, samples.end(), &cp);
         check(std::string(begin, it));
     }
-    for (auto word : {"đường", "đây", "Tiếng", "Việt", "ĐỪNG", "amazon"})
+    for (auto word : {"chọn", "đường", "đây", "Tiếng", "Việt", "ĐỪNG", "amazon"})
         check(word);
     xkb_state_unref(state);
     xkb_keymap_unref(map);
