@@ -9,7 +9,10 @@ namespace clak::ime {
 // Extra spacing learned independently at each boundary of a replacement.
 struct EditSpacing {
     uint32_t eraseUs = 0, replaceUs = 0, insertUs = 0;
-    bool operator==(const EditSpacing&) const = default;
+    bool operator==(const EditSpacing& other) const {
+        return eraseUs == other.eraseUs && replaceUs == other.replaceUs && insertUs == other.insertUs;
+    }
+    bool operator!=(const EditSpacing& other) const { return !(*this == other); }
 };
 
 // Totals belong to one Fcitx process. Only counters leave the input context.
