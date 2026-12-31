@@ -55,6 +55,9 @@ Khi không có bàn phím ảo phù hợp, Clak xét khả năng sửa trực ti
 
 ## 4. Virtual Keyboard trên Wayland với Fcitx5
 
+> **Thay đổi khi nâng cấp lên v0.11.0**
+> Với các ô nhập Wayland đủ điều kiện ở chế độ tự động, Clak ưu tiên bàn phím ảo (WVK) để gửi cả phím xóa và chữ thay thế. Nếu ứng dụng phụ thuộc vào cách xử lý của v0.10.x, hãy đặt `CLAK_WAYLAND_VK=0` trong môi trường khởi chạy Fcitx5 rồi khởi động lại Fcitx5. Bỏ biến này và khởi động lại để bật lại lựa chọn tự động. Thiết lập này không ảnh hưởng đến IBus.
+
 WVK là giao thức gửi phím của compositor. Không cần cài thêm bàn phím ảo. Clak hiện chạy dưới dạng addon Fcitx5 để nhận phím vật lý, quản lý focus, theo dõi con trỏ và nhận phản hồi văn bản. Trên đường này không cần khởi động thêm IBus. Một frontend độc lập sẽ phải tự xử lý những việc đó qua [input-method-v2](https://wayland.app/protocols/input-method-unstable-v2).
 
 Clak tự bật khi kết nối Wayland của Fcitx5 cung cấp cả `zwp_virtual_keyboard_manager_v1` và `zwp_input_method_manager_v2` với một seat. Đã thử trên Hyprland. Trên compositor khác, việc công bố giao thức chưa đảm bảo ứng dụng xử lý đúng bảng phím. Khi chạy Fcitx5 trực tiếp, dùng `CLAK_WAYLAND_VK=0 just restart` để tắt cho lần chạy này và `just restart` để trở lại mặc định. Có thể bỏ phần này khi biên dịch bằng `-DCLAK_WAYLAND_VK=OFF`.
