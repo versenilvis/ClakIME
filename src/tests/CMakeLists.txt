@@ -6,6 +6,7 @@ add_executable(clak_cpp_tests EXCLUDE_FROM_ALL
     test_regression.cpp
     test_adaptive_pacing.cpp
     test_window_tracker.cpp
+    test_wayland_keyboard.cpp
     $<TARGET_OBJECTS:clak_core>
 )
 
@@ -24,6 +25,7 @@ target_link_directories(clak_cpp_tests PRIVATE
 
 target_link_libraries(clak_cpp_tests PRIVATE
     clak_platform
+    ${CLAK_VK_LIB}
     GTest::gtest
     GTest::gtest_main
     Fcitx5::Core

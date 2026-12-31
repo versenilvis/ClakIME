@@ -71,6 +71,7 @@ private:
     size_t in_flight_sentinel_count_{0};
     size_t surr_lag_retries_{0};
     bool is_surr_lag_replaying_{false};
+    bool committed_letter_{false};
     bool uinput_active_{false};
     pacing::PacingGroup uinput_group_{pacing::PacingGroup::Default};
     bool word_used_uinput_{false};

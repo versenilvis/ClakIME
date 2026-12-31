@@ -421,3 +421,175 @@ fn physical_backspace_does_not_confirm_an_injection_or_bypass_timeout() {
     assert!(!session.is_deleting());
     assert_eq!(session.on_sentinel_received(260000).count, 0);
 }
+
+#[test]
+fn keyboard_edit_takes_only_fresh_requests_and_preserves_composition() {
+    let mut session = ClakSession::new(Method::Telex);
+    let key = |s: &mut ClakSession, c: char| {
+        s.process_key(
+            c as u32,
+            &c.to_string(),
+            false,
+            None,
+            0,
+            0,
+            DELETION_UINPUT,
+            0,
+            10,
+            0,
+            2,
+            0,
+            250000,
+            1,
+        );
+    };
+    key(&mut session, 'a');
+    assert!(!session.take_keyboard_edit(1));
+    key(&mut session, 'a');
+    assert_eq!(session.pending_commit(), "â");
+    assert!(!session.take_keyboard_edit(2));
+    assert!(session.take_keyboard_edit(1));
+    assert!(!session.take_keyboard_edit(1));
+    assert_eq!(session.on_timer_fired(TIMER_SAFETY, 500000).count, 0);
+    key(&mut session, 's');
+    assert_eq!(session.pending_commit(), "ấ");
+    assert!(!session.on_backspace_received());
+    assert!(!session.take_keyboard_edit(1));
+    assert!(session.is_deleting());
+}
+
+#[test]
+fn keyboard_edit_does_not_take_autofill_or_buffered_requests() {
+    for extra in [0, 1] {
+        let mut session = ClakSession::new(Method::Telex);
+        for c in if extra == 0 { "dda" } else { "dd" }.chars() {
+            session.process_key(
+                c as u32,
+                &c.to_string(),
+                false,
+                None,
+                0,
+                0,
+                DELETION_UINPUT,
+                extra,
+                10,
+                0,
+                2,
+                0,
+                250000,
+                1,
+            );
+        }
+        assert!(session.is_deleting());
+        assert!(!session.take_keyboard_edit(1));
+        assert!(!session.take_keyboard_edit(2));
+        assert_eq!(session.pending_commit(), "đ");
+    }
+}
+
+#[test]
+fn matched_surrounding_requires_exact_unicode_before_caret() {
+    let text = Some("🙂aấx");
+    assert!(matches_deletion(text, 3, 3, 2, "aấ"));
+    assert!(!matches_deletion(text, 3, 2, 2, "aấ"));
+    assert!(!matches_deletion(text, 3, 3, 2, "aâ"));
+    assert!(!matches_deletion(text, 3, 3, 1, "aấ"));
+    assert!(!matches_deletion(text, 1, 1, 2, "aấ"));
+    assert!(!matches_deletion(text, 5, 5, 1, "x"));
+    assert!(!matches_deletion(None, 1, 1, 1, "a"));
+}
+
+#[test]
+fn matched_surrounding_keeps_delete_and_commit_adjacent() {
+    let mut session = ClakSession::new(Method::Telex);
+    for (key, before, after) in [('a', "", ""), ('a', "a", "â"), ('s', "â", "ấ")] {
+        let pos = before.chars().count();
+        session.process_key(
+            key as u32,
+            &key.to_string(),
+            false,
+            Some(before),
+            pos,
+            pos,
+            DELETION_MATCHED_SURROUNDING,
+            0,
+            10,
+            0,
+            2,
+            0,
+            250000,
+            1,
+        );
+        if after.is_empty() {
+            continue;
+        }
+        let [delete, commit] = &session.commands_buf[..] else {
+            panic!("expected a single replacement")
+        };
+        assert_eq!(
+            (delete.cmd_type, delete.offset, delete.count),
+            (CMD_DELETE_SURROUNDING, -1, 1)
+        );
+        assert_eq!(commit.cmd_type, CMD_COMMIT_STRING);
+        assert_eq!(
+            unsafe { CStr::from_ptr(commit.text) }.to_str().unwrap(),
+            after
+        );
+        assert!(!session.is_deleting());
+    }
+}
+
+#[test]
+fn matched_surrounding_without_snapshot_preserves_fallback() {
+    let mut session = ClakSession::new(Method::Telex);
+    for _ in 0..2 {
+        session.process_key(
+            'a' as u32,
+            "a",
+            false,
+            None,
+            0,
+            0,
+            DELETION_MATCHED_SURROUNDING,
+            0,
+            10,
+            0,
+            2,
+            0,
+            250000,
+            1,
+        );
+    }
+    assert_eq!(session.commands_buf[0].cmd_type, CMD_EMIT_UINPUT_BACKSPACE);
+    assert_eq!(session.pending_commit(), "â");
+}
+
+#[test]
+fn address_bar_keyboard_edit_checks_visible_suffix() {
+    let mut session = ClakSession::new(Method::Telex);
+    for _ in 0..2 {
+        session.process_key(
+            'a' as u32,
+            "a",
+            false,
+            None,
+            0,
+            0,
+            DELETION_UINPUT,
+            0,
+            10,
+            0,
+            2,
+            0,
+            250000,
+            1,
+        );
+    }
+    let matches = |before: &CStr| unsafe {
+        crate::ffi::clak_session_matches_keyboard_suffix(&session, before.as_ptr())
+    };
+    assert!(matches(c"đùa"));
+    assert!(!matches(c"đù"));
+    assert!(!matches(c"abc"));
+    assert!(session.take_keyboard_edit(1));
+}

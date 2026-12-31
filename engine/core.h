@@ -147,6 +147,7 @@ typedef void ClakSession;
 #define CLAK_DELETION_CUSTOM             2
 #define CLAK_DELETION_FORWARD_BS         3
 #define CLAK_DELETION_COMMITTED_DEL      4
+#define CLAK_DELETION_MATCHED_SURROUNDING 5
 
 #define CLAK_TIMER_SAFETY    1
 #define CLAK_TIMER_COMMIT    2
@@ -207,6 +208,9 @@ ClakSessionCommandList clak_session_switch_to_forward_fallback(
 
 bool clak_session_on_backspace_received(
     ClakSession *session);
+
+bool clak_session_matches_keyboard_suffix(const ClakSession *session, const char *before);
+bool clak_session_take_keyboard_edit(ClakSession *session, size_t erased);
 
 ClakSessionCommandList clak_session_on_sentinel_received(
     ClakSession *session,

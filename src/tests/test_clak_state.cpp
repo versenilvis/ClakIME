@@ -3,6 +3,7 @@
 #include <fcitx-utils/event.h>
 #include "mock_input_context.h"
 #include "state.h"
+#include "edit_route.h"
 #include "engine.h"
 #include "core.h"
 #include "platform/uinput.h"
@@ -1523,3 +1524,486 @@ TEST_F(ClakStateTest, GivenUnknownChromiumBrowserWithSessionsDir_AutoDetectsBrow
 
 } // namespace test
 } // namespace clak
+
+namespace clak::test {
+TEST(EditRoute, KeyboardDependsOnFieldCapabilities) {
+    using ime::EditRoute;
+    ime::EditField field{};
+    field.surrounding = true;
+    EXPECT_EQ(field.route(), EditRoute::Surrounding);
+    field.keyboardReady = true;
+    EXPECT_EQ(field.route(), EditRoute::Keyboard);
+    field.requireKeys = true;
+    EXPECT_EQ(field.route(), EditRoute::Keyboard);
+    for (auto flag : {&ime::EditField::selected, &ime::EditField::completion,
+                      &ime::EditField::modified, &ime::EditField::sensitive}) {
+        auto guarded = field;
+        guarded.*flag = true;
+        EXPECT_EQ(guarded.route(), EditRoute::Uinput);
+    }
+    field.browserBackspace = true;
+    EXPECT_EQ(field.route(), EditRoute::Forward);
+    field.committedDel = true;
+    EXPECT_EQ(field.route(), EditRoute::CommittedDel);
+    field = {};
+    field.custom = true;
+    EXPECT_EQ(field.route(), EditRoute::Custom);
+}
+
+TEST_F(ClakStateTest, EditSchedulerBackspaceResetPreservesFollowingLetters) {
+    for (bool selection : {false, true}) {
+        fcitx::InputContextManager manager;
+        MockInputContext ic(manager, "test-app");
+        ic.focusIn();
+        ime::ClakState state(engine_.get(), &ic);
+        ic.setSurrounding("a", selection ? 1 : 0, 0);
+        state.editWait().start(ic.surroundingText(), 1, "â", fcitx::now(CLOCK_MONOTONIC));
+        ASSERT_TRUE(ic.sendCleanBackspace(&state));
+        ASSERT_TRUE(ic.typeChar('n', &state));
+        ASSERT_TRUE(ic.typeChar('m', &state));
+        ASSERT_EQ(state.bufferedKeysCount(), 3u);
+        ic.sendKey(FcitxKey_Left, fcitx::KeyStates(), false, &state);
+        ASSERT_EQ(ic.forwarded_keys.size(), 3u);
+        EXPECT_EQ(ic.forwarded_keys[0].sym(), FcitxKey_BackSpace);
+        EXPECT_EQ(ic.forwarded_keys[1].sym(), FcitxKey_n);
+        EXPECT_EQ(ic.forwarded_keys[2].sym(), FcitxKey_m);
+        EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    }
+}
+
+TEST_F(ClakStateTest, EditSchedulerForwardsCapturedReleaseOnDbus) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.setFrontend("dbus");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    std::vector<bool> releases;
+    ic.on_forward_key = [&](const fcitx::ForwardKeyEvent& e) { releases.push_back(e.isRelease()); };
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    ASSERT_TRUE(ic.typeChar('n', &state));
+    ASSERT_TRUE(ic.sendKey(FcitxKey_n, fcitx::KeyStates(), true, &state));
+    ic.sendKey(FcitxKey_Left, fcitx::KeyStates(), false, &state);
+    EXPECT_EQ(releases, (std::vector<bool>{false, true}));
+}
+
+TEST_F(ClakStateTest, EditSchedulerReplaysBurstOnceInOrder) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.setFrontend("wayland_v2");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    ic.invalidateSurrounding();
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    for (char c : std::string("bnm")) {
+        EXPECT_TRUE(ic.typeChar(c, &state));
+        EXPECT_TRUE(ic.sendKey(static_cast<fcitx::KeySym>(c), fcitx::KeyStates(), true, &state));
+    }
+    EXPECT_EQ(state.bufferedKeysCount(), 3u);
+    EXPECT_TRUE(ic.forwarded_keys.empty());
+    auto exit = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 40000, 0,
+        [this](fcitx::EventSourceTime*, uint64_t) { instance_->eventLoop().exit(); return true; });
+    instance_->eventLoop().exec();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    std::string output;
+    for (auto k : ic.forwarded_keys) output += fcitx::Key::keySymToUTF8(k.sym());
+    EXPECT_EQ(output, "bnm");
+    EXPECT_TRUE(ic.commits.empty());
+    EXPECT_FALSE(state.isRepeating());
+}
+
+TEST_F(ClakStateTest, EditSchedulerCancelsOnFocusResetOrSensitiveField) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    auto enqueue = [&] {
+        state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+        EXPECT_TRUE(ic.typeChar('b', &state));
+        EXPECT_EQ(state.bufferedKeysCount(), 1u);
+    };
+    enqueue();
+    state.onFocusChanged();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    enqueue();
+    state.reset(true);
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    enqueue();
+    state.onDeactivate();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    enqueue();
+    ic.setPasswordCapability(true);
+    EXPECT_FALSE(ic.typeChar('n', &state));
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_TRUE(ic.forwarded_keys.empty());
+    EXPECT_TRUE(ic.commits.empty());
+}
+TEST_F(ClakStateTest, EditSchedulerFlushesBeforeShortcutAndKeepsBackspaceOrder) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    ic.invalidateSurrounding();
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    EXPECT_TRUE(ic.typeChar('b', &state));
+    EXPECT_TRUE(ic.sendCleanBackspace(&state));
+    EXPECT_TRUE(ic.typeChar('n', &state));
+    EXPECT_FALSE(ic.sendKey(FcitxKey_Left, fcitx::KeyStates(), false, &state));
+    ASSERT_EQ(ic.forwarded_keys.size(), 3u);
+    EXPECT_EQ(ic.forwarded_keys[0].sym(), FcitxKey_b);
+    EXPECT_EQ(ic.forwarded_keys[1].sym(), FcitxKey_BackSpace);
+    EXPECT_EQ(ic.forwarded_keys[2].sym(), FcitxKey_n);
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_FALSE(state.editWait().active());
+}
+
+TEST_F(ClakStateTest, EditSchedulerStopsDrainingWhenAnotherEditStarts) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("d", 1, 1);
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    bool first = true;
+    ic.on_forward_key = [&](const fcitx::ForwardKeyEvent&) {
+        if (first) {
+            first = false;
+            instance_->eventLoop().exit();
+            state.editWait().start(ic.surroundingText(), 1, "â", fcitx::now(CLOCK_MONOTONIC));
+        }
+    };
+    EXPECT_TRUE(ic.typeChar('b', &state));
+    EXPECT_TRUE(ic.typeChar('n', &state));
+    ic.setSurrounding("đ", 1, 1);
+    auto exit = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 100000, 0,
+        [this](fcitx::EventSourceTime*, uint64_t) { instance_->eventLoop().exit(); return true; });
+    instance_->eventLoop().exec();
+    EXPECT_EQ(ic.forwarded_keys.size(), 1u);
+    EXPECT_EQ(state.bufferedKeysCount(), 1u);
+    state.onFocusChanged();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+}
+} // namespace clak::test
+
+namespace clak::test {
+using ime::EditSpacing;
+
+class EditFeedback : public ::testing::Test {
+protected:
+    ime::EditWait wait;
+    fcitx::SurroundingText field;
+    uint64_t time = 1000;
+
+    void begin(bool trusted = true) {
+        time += 50000;
+        field.setText("🙂tie", 4, 4);
+        wait.startKeyboard(field, 2, "iế", time, trusted);
+    }
+    uint64_t report(const std::string& text, unsigned cursor, uint64_t elapsed) {
+        field.setText(text, cursor, cursor);
+        wait.report(field);
+        return wait.remaining(field, time + elapsed);
+    }
+    void success(uint64_t elapsed = 2000) {
+        begin();
+        EXPECT_EQ(report("🙂tiế", 4, elapsed), 0u);
+    }
+};
+
+TEST_F(EditFeedback, PartialInsertionNeedsExactBaseAndGraceBeforeFallback) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    for (int i = 0; i < 3; ++i) {
+        time += 50000;
+        field.setText("🙂chon", 5, 5);
+        wait.startKeyboard(field, 2, "ọn", time, true);
+        EXPECT_GT(report("🙂chn", 4, 15000), 0u);
+        EXPECT_FALSE(wait.fallback());
+        EXPECT_EQ(report("🙂chn", 4, 36000), 0u);
+    }
+    EXPECT_TRUE(wait.fallback());
+    const auto& totals = stats.get(ime::EditRoute::Keyboard);
+    EXPECT_EQ(totals.mismatches, 3u);
+    EXPECT_EQ(totals.confirmed, 0u);
+    success();
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(totals.confirmed, 1u);
+    EXPECT_EQ(totals.edits, 4u);
+}
+
+TEST_F(EditFeedback, UnrelatedEditsAndQuietFieldsAreNotLosses) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    for (auto text : {"🙂xi", "🙂tà", "🙂tx"}) {
+        begin();
+        EXPECT_EQ(report(text, 3, 40000), 0u);
+    }
+    begin(false);
+    EXPECT_EQ(report("🙂ti", 3, 40000), 0u);
+    begin();
+    EXPECT_EQ(wait.remaining(field, time + 40000), 0u);
+    begin();
+    EXPECT_EQ(report("🙂tie", 4, 40000), 0u);
+    begin();
+    EXPECT_GT(report("🙂ti", 3, 14000), 0u);
+    EXPECT_EQ(report("🙂tiế", 4, 22000), 0u);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    EXPECT_FALSE(wait.fallback());
+    const auto& totals = stats.get(ime::EditRoute::Keyboard);
+    EXPECT_EQ(totals.edits, 7u);
+    EXPECT_EQ(totals.mismatches, 0u);
+    EXPECT_EQ(totals.confirmed, 1u);
+    EXPECT_EQ(totals.confirmedUs, 22000u);
+}
+
+TEST_F(EditFeedback, MissingScalarAtAnyPosition) {
+    for (auto text : {"🙂tếể", "🙂táể", "🙂táế"}) {
+        begin();
+        wait.startKeyboard(field, 2, "áếể", time, true);
+        EXPECT_EQ(report(text, 4, 37000), 0u);
+        EXPECT_NE(wait.spacing(), EditSpacing{});
+    }
+    EXPECT_TRUE(wait.fallback());
+}
+
+TEST_F(EditFeedback, StatsCountFromStartAndNeverCountACancelTwice) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    wait.setAdaptive(false);
+    begin();
+    wait.sent(time + 5000);
+    EXPECT_EQ(report("🙂tiế", 4, 7000), 0u);
+    begin();
+    wait.cancel();
+    wait.cancel();
+    const auto& totals = stats.get(ime::EditRoute::Keyboard);
+    EXPECT_EQ(totals.edits, 2u);
+    EXPECT_EQ(totals.confirmed, 1u);
+    EXPECT_EQ(totals.confirmedUs, 7000u);
+}
+
+TEST_F(EditFeedback, LegacyStatsRequireActualFeedbackAndStaySeparate) {
+    ime::EditStats stats;
+    ime::EditProbe probe;
+    for (auto route : {ime::EditRoute::Uinput, ime::EditRoute::Surrounding, ime::EditRoute::Forward,
+                       ime::EditRoute::Custom, ime::EditRoute::CommittedDel}) {
+        field.setText("🙂tie", 4, 4);
+        probe.begin(stats, route, field, 2, "iế", 100, true);
+        field.setText("🙂t", 2, 2);
+        probe.report(field, 500);
+        field.setText("🙂xiế", 4, 4);
+        probe.report(field, 700);
+        field.setText("🙂tiế", 4, 3);
+        probe.report(field, 800);
+        field.setText("🙂tiế", 4, 4);
+        probe.report(field, 1000);
+        probe.report(field, 2000);
+        probe.begin(stats, route, field, 1, "a", 3000);
+        field.setText("🙂tia", 4, 4);
+        probe.report(field, 300000);
+        probe.end();
+        const auto& totals = stats.get(route);
+        EXPECT_EQ(totals.edits, 2u);
+        EXPECT_EQ(totals.confirmed, 1u);
+        EXPECT_EQ(totals.confirmedUs, 900u);
+        EXPECT_EQ(totals.fallbacks, 1u);
+    }
+    EXPECT_EQ(stats.get(ime::EditRoute::Keyboard).edits, 0u);
+}
+
+TEST_F(EditFeedback, ConfirmationTimeAdjustsOnlyTheDeadline) {
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 12000u);
+    EXPECT_EQ(report("🙂tiế", 4, 2000), 0u);
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 10500u);
+    EXPECT_EQ(report("🙂tiế", 4, 11000), 0u);
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 13000u);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, MissingInitialAndLaterLettersAffectDifferentBoundaries) {
+    begin();
+    EXPECT_EQ(report("🙂tế", 3, 37000), 0u);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{0, 750, 0}));
+    begin();
+    EXPECT_EQ(wait.gapAfter(1, 4), 0u);
+    EXPECT_EQ(wait.gapAfter(2, 4), 750u);
+    EXPECT_EQ(wait.gapAfter(3, 4), 0u);
+    EXPECT_EQ(report("🙂ti", 3, 37000), 0u);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{0, 750, 750}));
+    field.setText("d", 1, 1);
+    wait.startKeyboard(field, 1, "đ", time, true);
+    EXPECT_EQ(report("đ", 1, 2000), 0u);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{0, 500, 750}));
+    for (int i = 0; i < 3; ++i) success();
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, LongReplacementKeepsTotalSpacingBounded) {
+    for (int i = 0; i < 4; ++i) {
+        begin();
+        EXPECT_EQ(report("🙂tieiế", 6, 37000), 0u);
+        begin();
+        EXPECT_EQ(report("🙂ti", 3, 37000), 0u);
+    }
+    EXPECT_EQ(wait.spacing(), (EditSpacing{2000, 2000, 2000}));
+    for (size_t n = 1; n <= 16; ++n) {
+        field.setText(std::string(n, 'a'), n, n);
+        wait.startKeyboard(field, n, std::string(16, 'b'), time, true);
+        uint32_t total = 0;
+        for (size_t i = 1; i < n + 16; ++i) total += wait.gapAfter(i, n + 16);
+        EXPECT_LE(total, 6000u);
+        EXPECT_EQ(wait.gapAfter(n, n + 16), 2000u);
+        EXPECT_EQ(wait.gapAfter(n + 16, n + 16), 0u);
+        wait.cancel();
+    }
+}
+
+TEST_F(EditFeedback, IdleConfirmationDoesNotRewardTransientText) {
+    begin();
+    field.setText("🙂tiế", 4, 4);
+    wait.report(field);
+    EXPECT_GT(wait.remaining(field, time + 1000, true), 0u);
+    EXPECT_EQ(report("🙂tieiế", 6, 38000), 0u);
+    EXPECT_NE(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, DeletionBeforeInsertionIsNotAnError) {
+    begin();
+    EXPECT_GT(report("🙂t", 2, 13000), 0u);
+    EXPECT_EQ(report("🙂tiế", 4, 24000), 0u);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    EXPECT_FALSE(wait.fallback());
+}
+
+TEST_F(EditFeedback, DuplicateOrMissingInsertionSlowsDownThenRecovers) {
+    begin();
+    EXPECT_EQ(report("🙂tieiế", 6, 37000), 0u);
+    EXPECT_NE(wait.spacing(), EditSpacing{});
+    begin();
+    EXPECT_EQ(report("🙂t", 2, 37000), 0u);
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.spacing(), (EditSpacing{750, 1500, 0}));
+    for (int i = 0; i < 6; ++i) success(9000);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    for (int i = 0; i < 5; ++i) success();
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, SilentSnapshotCannotTriggerFallbackWithoutAReport) {
+    for (int i = 0; i < 5; ++i) {
+        begin();
+        field.setText("🙂t", 2, 2);
+        EXPECT_EQ(wait.remaining(field, time + 40000), 0u);
+    }
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, OnlyOrdinaryKeyboardReplacementsUseAnAvailableFallback) {
+    using ime::EditRoute;
+    ime::EditField field;
+    field.keyboardReady = true;
+    const auto preferred = field.route();
+    EXPECT_EQ(wait.select(preferred, false, true), EditRoute::Keyboard);
+    wait.syncFailed();
+    EXPECT_EQ(wait.select(preferred, true, true), EditRoute::Keyboard);
+    EXPECT_EQ(wait.select(preferred, false, false), EditRoute::Keyboard);
+    for (const auto route : {EditRoute::Surrounding, EditRoute::Custom, EditRoute::Forward,
+                             EditRoute::Uinput, EditRoute::CommittedDel})
+        EXPECT_EQ(wait.select(route, false, true), route);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(wait.select(preferred, false, true), EditRoute::Uinput);
+        wait.usedFallback();
+    }
+    EXPECT_EQ(wait.select(preferred, false, true), EditRoute::Keyboard);
+}
+
+TEST_F(EditFeedback, FallbackIsTemporaryAndLocalToTheField) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    for (int i = 0; i < 3; ++i) {
+        begin();
+        EXPECT_EQ(report("🙂t", 2, 36000), 0u);
+    }
+    ime::EditWait other;
+    EXPECT_FALSE(other.fallback());
+    EXPECT_EQ(other.spacing(), EditSpacing{});
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(wait.fallback());
+        wait.usedFallback();
+        EXPECT_EQ(stats.keyboardSwitches, 1u);
+    }
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_NE(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, FrozenOrSilentFieldsStayBoundedWithoutSwitchingBackend) {
+    for (int i = 0; i < 8; ++i) {
+        begin();
+        if (i > 1) EXPECT_EQ(wait.remaining(field, time), 8000u);
+        if (i % 2) wait.report(field);
+        EXPECT_EQ(wait.remaining(field, time + 21000), 0u);
+    }
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    EXPECT_FALSE(wait.fallback());
+}
+
+TEST_F(EditFeedback, StalePrefixAndUntrustedSnapshotsCannotChangeSpacingOrFallback) {
+    for (int i = 0; i < 6; ++i) {
+        begin();
+        EXPECT_GT(report("🙂xiế", 4, 1000), 0u);
+        EXPECT_EQ(wait.remaining(field, time + 21000), 0u);
+        begin(false);
+        EXPECT_EQ(report("🙂tiế", 4, 1000), 0u);
+        begin(false);
+        EXPECT_EQ(report("🙂t", 2, 40000), 0u);
+    }
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    EXPECT_FALSE(wait.fallback());
+}
+
+TEST_F(EditFeedback, FixedSpacingAndBudgetIgnoreFeedback) {
+    wait.setAdaptive(false);
+    for (int i = 0; i < 8; ++i) success();
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 12000u);
+    EXPECT_EQ(report("🙂t", 2, 40000), 0u);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, NoUinputRequiredToRecoverAfterBadFeedback) {
+    wait.syncFailed();
+    success();
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(ClakStateTest, ANewFocusStartsWithNoSpacing) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    // Context reset is also the lifetime boundary of any paced delivery.
+    ime::ClakState state(engine_.get(), &ic);
+    auto& wait = state.editWait();
+    wait.syncFailed();
+    wait.startKeyboard(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC), false);
+    ASSERT_TRUE(ic.typeChar('n', &state));
+    state.onFocusChanged();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_FALSE(wait.active());
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, SyncTimeoutIsNotProofOfAnEditorFailure) {
+    for (int i = 0; i < 5; ++i) success();
+    wait.syncLate();
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    EXPECT_FALSE(wait.fallback());
+    wait.syncFailed();
+    EXPECT_TRUE(wait.fallback());
+}
+} // namespace clak::test

@@ -69,24 +69,19 @@ bool ClakState::scheduleForwardBackspaceFallback(size_t count, const std::string
     repeat_handler_.cancel();
     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + count * 2000ULL);
     auto cmds = clak_session_switch_to_forward_fallback(rust_session_, delay_us);
-    executeSessionCommands(cmds);
+    executeSessionCommands(cmds, nullptr, true);
     return true;
 }
 
 
-void ClakState::replayBufferedKeys(const std::string& initial_batch) {
-    key_buffer_.replay(
-        initial_batch,
-        [this](const platform::KeyEventInfo& k) { return handleKey(toFcitxKey(k)); },
-        [this](const std::string& s) { doCommitDirect(s); },
-        [this](const platform::KeyEventInfo& k) { if (ic_) ic_->forwardKey(toFcitxKey(k)); },
-        [this]() { return isDeleting(); },
-        nullptr
-    );
-}
-
-void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
+void ClakState::executeSessionCommands(const ClakSessionCommandList& list, const KeyTiming* timing, bool fallback) {
     if (!list.commands || list.count == 0) return;
+    auto measure = [&](EditRoute route, size_t erased, const std::string& added) {
+        if (!ic_ || !engine_ || !utils::isLogEnabled() ||
+            ic_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) return;
+        edit_probe_.begin(engine_->editStats(), route, ic_->surroundingText(), erased, added,
+                          fcitx::now(CLOCK_MONOTONIC), fallback);
+    };
     for (size_t i = 0; i < list.count; ++i) {
         const auto& cmd = list.commands[i];
         switch (cmd.cmd_type) {
@@ -105,6 +100,11 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
             }
             case CLAK_CMD_COMMIT_STRING: {
                 if (cmd.text && cmd.text[0] != '\0') {
+                    if (cmd.text[0] == '\x7f') {
+                        const auto erased = std::string_view(cmd.text).find_first_not_of('\x7f');
+                        if (erased != std::string_view::npos)
+                            measure(EditRoute::CommittedDel, erased, cmd.text + erased);
+                    }
                     doCommitDirect(cmd.text);
                 }
                 break;
@@ -122,13 +122,16 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                         }
                         scheduleForwardBackspaceFallback(cmd.count, to_commit, appKey());
                     } else {
+                        const auto* next = i + 1 < list.count ? &list.commands[i + 1] : nullptr;
+                        const std::string expectedCommit = next && next->cmd_type == CLAK_CMD_COMMIT_STRING &&
+                            next->text ? next->text : "";
+                        measure(EditRoute::Surrounding, cmd.count, expectedCommit);
                         if (surr.isValid() && surr.cursor() >= cmd.count) {
                             std::string wordBefore = utils::extractWordBeforeCursor(surr.text(), surr.cursor());
-                            std::string expectedCommit = "";
-                            if (i + 1 < list.count && list.commands[i + 1].cmd_type == CLAK_CMD_COMMIT_STRING) {
-                                expectedCommit = list.commands[i + 1].text ? list.commands[i + 1].text : "";
-                            }
                             verifier_.setExpectation(wordBefore, cmd.count, expectedCommit);
+                            if (verifier_.isPending() && ic_->hasFocus()) {
+                                edit_wait_.start(surr, cmd.count, expectedCommit, fcitx::now(CLOCK_MONOTONIC));
+                            }
                         }
                         ic_->deleteSurroundingText(cmd.offset, cmd.count);
                         logLatency(op_group_, op_start_us_, "REPLACE", "surrounding");
@@ -138,18 +141,23 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                 break;
             }
             case CLAK_CMD_EMIT_UINPUT_BACKSPACE: {
+                const auto pacing = timing ? timing->pacing
+                    : apps::UinputPacing{cmd.post_delay_ms, cmd.gap_ms, cmd.hold_us};
+                const auto pre = timing ? timing->pre_delay : cmd.pre_delay_ms;
                 const size_t window = pacing_engine_.beginBurst(
-                    uinput_group_, cmd.count, cmd.pre_delay_ms, cmd.post_delay_ms,
-                    cmd.gap_ms, cmd.hold_us, fcitx::now(CLOCK_MONOTONIC));
+                    uinput_group_, cmd.count, pre, pacing.post_delay_ms,
+                    pacing.gap_ms, pacing.hold_us, fcitx::now(CLOCK_MONOTONIC));
                 if (!uinput::UinputTool::instance().send_backspace(
-                        cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us, window)) {
+                        cmd.count, pacing.post_delay_ms, pre, pacing.gap_ms, pacing.hold_us, window)) {
                     pacing_engine_.resetEditor();
                     utils::clakLog("ERROR: uinput send_backspace failed! app=" + appKey());
                     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + cmd.count * 2000ULL);
                     auto fallback_cmds = clak_session_switch_to_forward_fallback(rust_session_, delay_us);
-                    executeSessionCommands(fallback_cmds);
+                    executeSessionCommands(fallback_cmds, nullptr, true);
                     return;
                 }
+                if (utils::isLogEnabled())
+                    measure(EditRoute::Uinput, cmd.count ? cmd.count - 1 : 0, pendingCommitString());
                 uinput_active_ = true;
                 word_used_uinput_ = true;
                 break;
@@ -196,11 +204,13 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                 break;
             }
             case CLAK_CMD_FORWARD_BACKSPACE: {
+                if (utils::isLogEnabled()) measure(EditRoute::Forward, cmd.count, pendingCommitString());
                 forwardBackspacePressRelease(cmd.count);
                 break;
             }
             case CLAK_CMD_START_CUSTOM_DELETION: {
                 if (currentProfile() && engine_ && engine_->instance()) {
+                    measure(EditRoute::Custom, cmd.count, cmd.text ? cmd.text : "");
                     currentProfile()->startCustomDeletion(
                         makeFcitxTimerScheduler(engine_->instance()->eventLoop()),
                         [this](uint32_t sym, uint32_t keycode, bool is_release) {

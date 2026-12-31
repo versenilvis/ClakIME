@@ -1,4 +1,5 @@
 #include "state.h"
+#include "edit_route.h"
 #include "engine.h"
 #include "config/config.h"
 #include "config/sites.h"
@@ -74,11 +75,15 @@ bool ClakState::isAutofillCertain(const fcitx::SurroundingText& surr) {
 
 
 bool ClakState::handleKey(const fcitx::Key& key) {
+    edit_probe_.end();
     if (key.isModifier()) {
         return false;
     }
 
     uint64_t now_us = fcitx::now(CLOCK_MONOTONIC);
+#ifdef CLAK_HAVE_WAYLAND_VK
+    const bool rapid_key = last_key_time_us_ && now_us - last_key_time_us_ < 40000;
+#endif
     last_key_interval_us_ = (last_key_time_us_ > 0 && now_us > last_key_time_us_) ? (now_us - last_key_time_us_) : 0;
     last_key_time_us_ = now_us;
 
@@ -115,12 +120,13 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     std::string app = appKey();
     std::string site = activeSite();
-    syncRuntimeQuirks(app, site);
-    bool is_meta = config::isMetaSite(site) || config::isMetaSite(app);
-    bool is_draftjs = isDraftJsEditor();
-    bool is_gecko = config::isGeckoApp(app);
+    auto* profile = currentProfile();
+    const bool keyboard = profile_keyboard_ && !profile->hasCustomDeletion() &&
+                          !profile->erasesWithCommittedDel();
+    bool is_draftjs = !keyboard && isDraftJsEditor();
+    bool is_gecko = !keyboard && config::isGeckoApp(app);
 
-    bool has_surrounding = currentProfile()->allowsSurroundingText() &&
+    bool has_surrounding = profile->allowsSurroundingText() &&
                            ic_->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText);
     const auto& surr = ic_->surroundingText();
 
@@ -137,7 +143,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     // DraftJS can keep its empty two-newline snapshot during a replacement.
     // Clearing an inline completion here would insert a space and erase one extra character.
     const bool draftjs_empty = ardia_wayland && surr.isValid() && surr.text() == "\n\n" &&
-                               config::isDraftJsSite(site) && !flags.test(fcitx::CapabilityFlag::Url);
+                               (keyboard || config::isDraftJsSite(site)) && !flags.test(fcitx::CapabilityFlag::Url);
     const bool ardia_placeholder = ardia_wayland && surr.isValid() && !draftjs_empty &&
         surr.cursor() == surr.anchor() &&
         (surr.text().empty() || surr.text() == "\n" || surr.text() == "\n\n");
@@ -163,15 +169,15 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     if (sym == FcitxKey_BackSpace && has_surrounding && surr.isValid()) {
         if (surr.cursor() == 0 || surr.cursor() != surr.anchor()) {
-            reset(/*force=*/true);
+            resetComposition(/*force=*/true);
             return false;
         }
     }
 
-    if (is_meta || currentProfile()->preventsUinput()) {
+    if (profile->preventsUinput()) {
         verifier_.setRichTextEditor(false);
         verifier_.setDraftJsEditor(false);
-    } else if (!is_gecko && has_surrounding && surr.isValid()) {
+    } else if (!keyboard && !is_gecko && has_surrounding && surr.isValid()) {
         const std::string& text = surr.text();
         if (!config::isVSCodeApp(app) && config::isDraftJsSite(site) &&
             text.size() >= 2 && text.compare(text.size() - 2, 2, "\n\n") == 0) {
@@ -184,13 +190,13 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     bool valid_surr = has_surrounding && surr.isValid() &&
                       surr.cursor() <= surr.text().size() &&
-                      !verifier_.isRichTextEditor();
-    bool use_surrounding = valid_surr && currentProfile()->allowsSurroundingText();
+                      (keyboard || !verifier_.isRichTextEditor());
+    bool use_surrounding = valid_surr && profile->allowsSurroundingText();
 
     // detect xterm.js in vscode / electron ides (invalid or frozen surrounding cursor)
     bool is_printable = (!key_str.empty() && sym < 0xff00);
     bool is_bs_on_text = (sym == FcitxKey_BackSpace && surr.cursor() > 0);
-    if (!currentProfile()->preventsUinput() && config::isVSCodeApp(app) && !has_ctrl_alt) {
+    if (!keyboard && !profile->preventsUinput() && config::isVSCodeApp(app) && !has_ctrl_alt) {
         if ((!has_surrounding || !surr.isValid()) && is_printable) {
             vscode_invalid_surr_count_++;
             if (vscode_invalid_surr_count_ >= 2) {
@@ -239,7 +245,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                     verifier_.setRichTextEditor(false);
                     verifier_.setDraftJsEditor(false);
                     valid_surr = true;
-                    use_surrounding = currentProfile()->allowsSurroundingText();
+                    use_surrounding = profile->allowsSurroundingText();
                     utils::clakLog("handleKey: surrounding cursor resumed moving in app=" + app + ", restored surrounding text");
                 }
             }
@@ -248,38 +254,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
     }
 
-    bool skip_verify = is_gecko || is_meta || currentProfile()->preventsUinput();
+    bool skip_verify = keyboard || is_gecko || profile->preventsUinput();
     if (verifier_.isPending() && use_surrounding && !skip_verify) {
-        std::string actualWord = utils::extractWordBeforeCursor(surr.text(), surr.cursor());
-        // delay key if previous surrounding replacement is still in flight on wayland ipc
-        if (actualWord == verifier_.preWord() &&
-            (now_us - last_commit_time_us_ < 60000) &&
-            !is_surr_lag_replaying_ &&
-            surr_lag_retries_ < 4 &&
-            engine_ && engine_->instance() && std::string(ic_->frontend()) != "mock") {
-            key_buffer_.push(toKeyInfo(key));
-            surr_lag_retries_++;
-            uint64_t elapsed_us = (now_us >= last_commit_time_us_) ? (now_us - last_commit_time_us_) : 0;
-            uint64_t delay_us = (elapsed_us < 10000) ? (10000 - elapsed_us) : 4000;
-            utils::clakLog("handleKey: surrounding replacement lagging in app=" + app +
-                           " (" + std::to_string(elapsed_us / 1000) + "ms since commit, retry " +
-                           std::to_string(surr_lag_retries_) + "/4), buffering key for " +
-                           std::to_string(delay_us / 1000) + "ms");
-            surr_lag_timer_ = engine_->instance()->eventLoop().addTimeEvent(
-                CLOCK_MONOTONIC,
-                now_us + delay_us,
-                1000,
-                [this](fcitx::EventSourceTime*, uint64_t) {
-                    surr_lag_timer_.reset();
-                    is_surr_lag_replaying_ = true;
-                    replayBufferedKeys();
-                    is_surr_lag_replaying_ = false;
-                    return true;
-                }
-            );
-            return true;
-        }
-        surr_lag_retries_ = 0;
         bool was_draft = verifier_.isDraftJsEditorDirect();
         verifier_.verify(toSnapshot(surr));
         if (!was_draft && verifier_.isDraftJsEditorDirect()) {
@@ -289,11 +265,11 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                                       last_key_interval_us_);
         }
         persistRuntimeQuirks(app, site);
-        is_draftjs = isDraftJsEditor();
-        use_surrounding = currentProfile()->allowsSurroundingText() && valid_surr && !verifier_.isRichTextEditor() && !is_draftjs;
+        is_draftjs = !keyboard && isDraftJsEditor();
+        profile = currentProfile();
+        use_surrounding = profile->allowsSurroundingText() && valid_surr && !verifier_.isRichTextEditor() && !is_draftjs;
     } else if (verifier_.isPending()) {
         verifier_.clearPending();
-        surr_lag_retries_ = 0;
     }
 
     if (is_gecko && verifier_.isRichTextEditor()) {
@@ -310,155 +286,50 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         anchor = 0;
     }
 
-    bool is_address_bar = (currentProfile() && currentProfile()->name() == "address-bar") ||
-                          (ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Url)) ||
-                          (isBrowser() && (site == "New Tab" || site == "about:blank" || site == "address-bar"));
+    const bool is_address_bar = profile_autofill_;
     bool has_autofill_selection = isAutofillCertain(surr);
 
-    int32_t deletion_mode = CLAK_DELETION_SURROUNDING;
-    if (currentProfile()->erasesWithCommittedDel()) {
-        deletion_mode = CLAK_DELETION_COMMITTED_DEL;
-    } else if (isBrowser() && sym == FcitxKey_BackSpace) {
-        // physical BackSpace is held down on the Wayland seat during a BackSpace undo,
-        // which collides with uinput KEY_BACKSPACE on the seat; forwardKey bypasses the seat merge
-        deletion_mode = CLAK_DELETION_FORWARD_BS;
-    } else if (ardia_palette || is_address_bar || has_autofill_selection || shouldUseUinput(use_surrounding, 0, surr)) {
-        deletion_mode = CLAK_DELETION_UINPUT;
-    } else if (use_surrounding) {
-        deletion_mode = CLAK_DELETION_SURROUNDING;
-    } else if (currentProfile()->hasCustomDeletion()) {
-        deletion_mode = CLAK_DELETION_CUSTOM;
-    } else {
-        deletion_mode = CLAK_DELETION_FORWARD_BS;
-    }
-
-    uint32_t autofill_extra = has_autofill_selection ? 1 : 0;
-    apps::UinputPacing pacing = currentProfile()->uinputPacing();
-    const ClakConfig* cfg = engine_ ? engine_->config() : nullptr;
-    bool adaptive_enabled = cfg ? clak_config_get_adaptive_pacing(cfg) : true;
-
-    const char* env_fixed_delay = utils::clakGetEnv("CLAK_FIXED_DELAY_MS");
-    const char* env_fixed_gap = utils::clakGetEnv("CLAK_FIXED_GAP_MS");
-    bool fixed_override = (env_fixed_delay != nullptr);
-    if (fixed_override) {
-        adaptive_enabled = false;
-    }
-
-    pacing_engine_.setEnabled(adaptive_enabled);
-
-    bool is_custom_preset = (cfg && clak_config_get_pacing_preset(cfg) == 3);
-    pacing_engine_.setCustomMode(is_custom_preset);
-
-    bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
-    pacing::PacingGroup pgroup = pacing::AdaptivePacingEngine::classify(
-        app, site, is_address_bar || has_autofill_selection || ardia_palette, is_draftjs, is_terminal);
-    if (cfg) {
-        uint32_t term_delay = clak_config_get_terminal_delay_ms(cfg);
-        uint32_t term_gap = clak_config_get_terminal_gap_ms(cfg);
-        uint32_t term_ceiling = is_custom_preset ? std::min(24u, term_delay + 4u) : 30u;
-        pacing_engine_.configureGroup(pacing::PacingGroup::TerminalUinput,
-            term_delay, term_gap, term_ceiling, 10);
-        uint32_t draft_delay = clak_config_get_draftjs_delay_ms(cfg);
-        uint32_t draft_gap = clak_config_get_draftjs_gap_ms(cfg);
-        uint32_t draft_ceiling = is_custom_preset ? std::min(32u, draft_delay + 6u) : std::max(60u, draft_delay + 20u);
-        uint32_t draft_gap_ceiling = is_custom_preset ? std::min(12u, draft_gap + 4u) : std::max(20u, draft_gap + 10u);
-        pacing_engine_.configureGroup(pacing::PacingGroup::WebDraftJs,
-            draft_delay, draft_gap, draft_ceiling, draft_gap_ceiling);
-        uint32_t heavy_delay = clak_config_get_heavy_app_delay_ms(cfg);
-        uint32_t heavy_gap = clak_config_get_heavy_app_gap_ms(cfg);
-        uint32_t heavy_ceiling = is_custom_preset ? std::min(28u, heavy_delay + 4u) : 35u;
-        pacing_engine_.configureGroup(pacing::PacingGroup::HeavyApp,
-            heavy_delay, heavy_gap, heavy_ceiling, 12);
-        pacing_engine_.configureGroup(pacing::PacingGroup::SteamCEF,
-            4, 3, 18, 4);
-        pacing_engine_.configureGroup(pacing::PacingGroup::Default,
-            4, 1, 25, 3);
-    }
-
-    const bool readable_edit = adaptive_enabled && deletion_mode == CLAK_DELETION_UINPUT &&
-        has_surrounding && surr.isValid() && surr.anchor() == surr.cursor() &&
-        !flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
-        !is_address_bar && !has_autofill_selection && !ardia_direct && !draftjs_empty;
-    if (!readable_edit) pacing_engine_.resetEditor();
-
-    if (fixed_override) {
-        uint32_t f_delay = 10;
-        try { f_delay = std::stoul(env_fixed_delay); } catch (...) {}
-        auto base_pacing = pacing_engine_.uinputPacing(pgroup);
-        uint32_t f_gap = base_pacing.gap_ms;
-        if (env_fixed_gap) {
-            try { f_gap = std::stoul(env_fixed_gap); } catch (...) {}
-        }
-        pacing.post_delay_ms = f_delay;
-        pacing.gap_ms = f_gap;
-        pacing.hold_us = base_pacing.hold_us;
-    } else if (isBrowser() && sym == FcitxKey_BackSpace) {
-        pacing = {config::kAddressBarPostDelayMs, 4};
-    } else if (is_address_bar || has_autofill_selection) {
-        pacing = {config::kAddressBarPostDelayMs, 2};
-        if (adaptive_enabled) {
-            const auto learned = pacing_engine_.uinputPacing(pgroup);
-            const auto limits = pacing_engine_.metrics(pgroup);
-            pacing.post_delay_ms = std::max(pacing.post_delay_ms, learned.post_delay_ms);
-            if (learned.gap_ms > limits.floor_gap_ms) {
-                pacing.gap_ms += learned.gap_ms - limits.floor_gap_ms;
-            }
-            pacing.hold_us = learned.hold_us;
-        }
-    } else if (adaptive_enabled) {
-        pacing = readable_edit
-            ? pacing_engine_.editorPacing(pgroup, surr.text(), surr.cursor(), now_us)
-            : pacing_engine_.uinputPacing(pgroup);
-    } else if (modal_handler_.isModalEditor() || config::isTerminalApp(app)) {
-        pacing = {cfg ? clak_config_get_terminal_delay_ms(cfg) : config::kTerminalPostDelayMs,
-                  cfg ? clak_config_get_terminal_gap_ms(cfg) : config::kTerminalGapMs};
-    } else if (is_draftjs || isDraftJsEditor() || config::isTikTokSite(site)) {
-        pacing = {cfg ? clak_config_get_draftjs_delay_ms(cfg) : config::kDraftJsPostDelayMs,
-                  cfg ? clak_config_get_draftjs_gap_ms(cfg) : config::kDraftJsGapMs};
-    } else if (apps::isSteamApp(app)) {
-        pacing = {4, 3};
-    } else if (apps::isWpsOfficeApp(app) || apps::isJetBrainsApp(app)) {
-        pacing = {cfg ? clak_config_get_heavy_app_delay_ms(cfg) : 15,
-                  cfg ? clak_config_get_heavy_app_gap_ms(cfg) : 4};
-    }
-
-    if (!fixed_override && ardia_direct && deletion_mode == CLAK_DELETION_UINPUT) {
-        pacing.post_delay_ms = std::max(pacing.post_delay_ms, config::kAddressBarPostDelayMs);
-    }
-
-    if (!fixed_override) {
-        auto snap = toSnapshot(surr);
-        if (!ardia_direct && !is_address_bar && !has_autofill_selection &&
-            (apps::isMessengerSite(site) || apps::isMessengerSite(app)) &&
-            ime::SurroundingVerifier::looksLikeMessengerComposer(snap)) {
-            uint32_t settle_delay = ime::SurroundingVerifier::isFirstWordOfMessage(snap) ? 60u : 40u;
-            pacing.post_delay_ms = std::max(pacing.post_delay_ms, settle_delay);
-        } else if (de::isKdeSession()) {
-            pacing.post_delay_ms = std::max(pacing.post_delay_ms, 12u);
-        }
-    }
-    uint32_t pre_delay = pacing_engine_.calculatePreDelay(pgroup, last_commit_time_us_, now_us);
-
-    // A hidden inline completion absorbs the first Backspace. Replace it with
-    // a space (or append one when there is no completion), then erase that
-    // space and the old Telex suffix in the same tracked uinput batch.
-    const bool clear_completion = ardia_palette && deletion_mode == CLAK_DELETION_UINPUT;
-    if (clear_completion) {
-        autofill_extra = 1;
-        pre_delay = std::max(pre_delay, 8u);
-        pacing.gap_ms = std::max(pacing.gap_ms, 2u);
-    }
-
-    bool recent_selection = (last_selection_time_us_ > 0) && (now_us - last_selection_time_us_ < 1500000);
-    bool has_selection = has_surrounding && surr.isValid() && (surr.cursor() != surr.anchor());
+    const bool recent_selection = last_selection_time_us_ && now_us - last_selection_time_us_ < 1500000;
+    const bool has_selection = surr.isValid() && surr.cursor() != surr.anchor();
     is_selection_deletion_ = recent_selection || has_selection;
     is_address_bar_fix_ = is_address_bar;
-    op_group_ = classifyGroup(app, site, is_address_bar || clear_completion, deletion_mode == CLAK_DELETION_UINPUT);
+    const bool completion = ardia_palette || is_address_bar || has_autofill_selection;
+    EditField field;
+    edit_wait_.setAdaptive(clak_config_get_adaptive_pacing(engine_->config()));
+    field.keyboardReady = keyboard;
+    field.selected = is_selection_deletion_;
+    field.completion = ardia_direct || has_autofill_selection;
+    field.modified = has_ctrl_alt || key.states().test(fcitx::KeyState::Shift);
+    field.sensitive = flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
+    field.browserBackspace = isBrowser() && sym == FcitxKey_BackSpace;
+    field.committedDel = profile_->erasesWithCommittedDel();
+    field.custom = profile_->hasCustomDeletion();
+    field.surrounding = use_surrounding;
+    field.requireKeys = completion || (!field.ordinaryKeyboard() && shouldUseUinput(use_surrounding, 0, surr));
+    const auto preferred = field.route();
+    // A bounded fallback applies only to future ordinary keyboard edits.
+    // Never route a selection, a shortcut or an in-flight edit through it.
+    const auto route = edit_wait_.select(preferred, completion,
+        edit_wait_.fallback() && uinput::UinputTool::instance().directAvailable());
+    const auto deletion_mode = sessionMode(route);
+    const bool clear_completion = ardia_palette && route == EditRoute::Uinput;
+    const uint32_t autofill_extra = has_autofill_selection || clear_completion;
+    op_group_ = completion ? "address-bar" : "editor";
 
     uint64_t safety_timeout_us = (deletion_mode == CLAK_DELETION_FORWARD_BS)
                                      ? 20000ULL
                                      : (is_selection_deletion_ ? config::kSelectionDeletionTimeoutUs : config::kSafetyTimeoutUs);
 
+#ifdef CLAK_HAVE_WAYLAND_VK
+    // During a burst, an editor may report a prefix from several keys ago.
+    // Let the engine continue its own word instead of rebuilding from that
+    // partial snapshot. The scheduler still reads the real caret for feedback.
+    if (rapid_key && route == EditRoute::Keyboard && !is_address_bar &&
+        ((sym >= 'a' && sym <= 'z') || (sym >= 'A' && sym <= 'Z'))) {
+        surr_text = nullptr;
+        cursor = anchor = 0;
+    }
+#endif
     auto cmds = clak_session_process_key(
         rust_session_,
         sym,
@@ -469,27 +340,52 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         anchor,
         deletion_mode,
         autofill_extra,
-        pacing.post_delay_ms,
-        pre_delay,
-        pacing.gap_ms,
-        pacing.hold_us,
+        0, 0, 0, 0, // resolve pacing only if a real uinput batch is needed
         safety_timeout_us,
         now_us);
 
-    bool emitted_uinput = false;
+    size_t batch = 0;
     for (size_t i = 0; i < cmds.count; ++i) {
         if (cmds.commands[i].cmd_type == CLAK_CMD_EMIT_UINPUT_BACKSPACE) {
-            if (readable_edit && cmds.commands[i].count > 1) {
-                pacing_engine_.expectEdit(surr.text(), surr.cursor(), cmds.commands[i].count - 1,
-                                          pendingCommitString(), now_us);
-            }
-            emitted_uinput = true;
+            batch = cmds.commands[i].count;
             break;
         }
     }
-    if (emitted_uinput) {
+#ifdef CLAK_HAVE_WAYLAND_VK
+    if (batch && route == EditRoute::Keyboard)
+        edit_wait_.track(utils::isLogEnabled() ? &engine_->editStats() : nullptr);
+    if (batch && route == EditRoute::Keyboard &&
+        (!is_address_bar || (valid_surr && cursor == surr.cursor() && anchor == cursor &&
+                             cursor == utils::utf8CharCount(surr.text()) &&
+                             clak_session_matches_keyboard_suffix(rust_session_, surr_text))) &&
+        engine_->keyboard().replace(*ic_, rust_session_, now_us, edit_wait_, delivery_)) {
+        armEditTimer(1000);
+        pacing_engine_.resetEditor();
+        word_used_uinput_ = false;
+        uncommitted_forward_count_ = 0;
+        last_text_len_ = 0;
+        verifier_.clearPending();
+        hotkey_handler_.clearAutofix();
+        logLatency(op_group_, op_start_us_, "REPLACE", "wayland-vk");
+        op_start_us_ = 0;
+        return true;
+    }
+#endif
+    const bool readable = has_surrounding && surr.isValid() && !has_selection &&
+        !field.sensitive && !completion && !ardia_direct && !draftjs_empty;
+    KeyTiming timing{};
+    // A plain letter or space can be the first observation of the preceding
+    // replacement. Consume it before the next edit changes the visible prefix.
+    if (!batch && pacing_engine_.awaitingEditorFeedback()) {
+        if (readable) pacing_engine_.editorPacing(uinput_group_, surr.text(), surr.cursor(), now_us);
+        else pacing_engine_.resetEditor();
+    }
+    if (batch) {
+        if (route != preferred) edit_wait_.usedFallback();
+        timing = prepareUinput(now_us, batch, readable, completion || ardia_direct, clear_completion);
+        const auto& [pacing, pre_delay] = timing;
+        // Hidden inline completion consumes the first Backspace.
         if (clear_completion) doCommitString(" ");
-        uinput_group_ = pgroup;
         if (is_address_bar && config::isChromiumApp(app)) {
             address_bar_hint_ = true;
         }
@@ -509,7 +405,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                            " pre_ms=" + std::to_string(pre_delay) +
                            " verified=" + std::to_string(pacing_engine_.verifiedEdits()));
         }
-        if (valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
+        if (!keyboard && valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
             surr_cursor_underflow_count_++;
             if (surr_cursor_underflow_count_ >= 3) {
                 verifier_.setRichTextEditor(true);
@@ -537,12 +433,12 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         if (!key_str.empty() && ((ardia_direct && sym >= 0x20 && sym < 0xff00 && !has_ctrl_alt) ||
             shouldDirectCommitPrintableKey(sym, has_ctrl_alt, fcitx::now(CLOCK_MONOTONIC)))) {
             doCommitString(key_str);
-            logLatency(currentProfile()->name(), op_start_us_, "COMMIT");
+            logLatency(op_group_, op_start_us_, "COMMIT");
             op_start_us_ = 0;
             return true;
         }
         uncommitted_forward_count_++;
-        logLatency(classifyGroup(app, site, false, false), op_start_us_, "FORWARD", "forwardKey");
+        logLatency(op_group_, op_start_us_, "FORWARD", "forwardKey");
         op_start_us_ = 0;
         return false;
     }
@@ -556,12 +452,17 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     } else {
         hotkey_handler_.clearAutofix();
     }
-    executeSessionCommands(cmds);
+    executeSessionCommands(cmds, batch ? &timing : nullptr, batch && preferred == EditRoute::Keyboard);
     last_text_len_ = 0;
     return true;
 }
 
-void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
+void ClakState::keyEvent(fcitx::KeyEvent& event) {
+    if ((edit_wait_.active() || !deferred_keys_.empty()) && deferKey(event)) return;
+    dispatchKey(event);
+}
+
+void ClakState::dispatchKey(fcitx::KeyEvent& keyEvent) {
     if (ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Password)) {
         reset(/*force=*/true);
         return;
@@ -750,14 +651,9 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
         return;
     }
 
-    if (isDeleting() || (surr_lag_timer_ && !is_surr_lag_replaying_)) {
+    if (isDeleting()) {
         repeat_handler_.cancel();
         collision_stats_.buffered_key_interruptions++;
-        if (surr_lag_timer_ && !is_surr_lag_replaying_) {
-            key_buffer_.push(toKeyInfo(key));
-            keyEvent.filterAndAccept();
-            return;
-        }
         // Buffered input can change the pending replacement during replay.
         pacing_engine_.resetEditor();
         size_t exp = expectedBackspaces();
@@ -813,6 +709,9 @@ void ClakState::keyEvent(fcitx::KeyEvent& keyEvent) {
                         repeat_handler_.defer(10000);
                         return;
                     }
+                    // A repeat tick is generated locally, outside keyEvent().
+                    if (edit_wait_.watching() || !deferred_keys_.empty() ||
+                        edit_wait_.remaining(ic_->surroundingText(), fcitx::now(CLOCK_MONOTONIC))) return;
                     if (!handleKey(toFcitxKey(k))) {
                         if (!k.utf8.empty()) {
                             doCommitString(k.utf8);

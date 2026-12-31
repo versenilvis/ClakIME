@@ -907,6 +907,33 @@ pub unsafe extern "C" fn clak_session_on_backspace_received(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn clak_session_matches_keyboard_suffix(
+    session: *const session::ClakSession,
+    before: *const std::os::raw::c_char,
+) -> bool {
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return false;
+    };
+    if before.is_null() {
+        return false;
+    }
+    let deleted = session.context().deleted_text();
+    !deleted.is_empty()
+        && session.expected_backspaces() == deleted.chars().count() + 1
+        && unsafe { std::ffi::CStr::from_ptr(before) }
+            .to_bytes()
+            .ends_with(deleted.as_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn clak_session_take_keyboard_edit(
+    session: *mut session::ClakSession,
+    erased: usize,
+) -> bool {
+    unsafe { session.as_mut() }.is_some_and(|s| s.take_keyboard_edit(erased))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn clak_session_on_sentinel_received(
     session: *mut session::ClakSession,
     timestamp_us: u64,

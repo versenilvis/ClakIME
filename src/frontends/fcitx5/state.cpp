@@ -67,6 +67,7 @@ void ClakState::flushCollisionStats() {
 }
 
 void ClakState::onFocusChanged() {
+    cancelDeferredKeys();
     pacing_engine_.resetEditor();
     address_bar_hint_ = false;
     ardia_snapshot_ = {};
@@ -76,6 +77,7 @@ void ClakState::onFocusChanged() {
 }
 
 void ClakState::onDeactivate() {
+    cancelDeferredKeys();
     pacing_engine_.resetEditor();
     address_bar_hint_ = false;
     ardia_snapshot_ = {};
@@ -106,6 +108,14 @@ ClakState::~ClakState() {
 }
 
 void ClakState::reset(bool force) {
+    if (!force && edit_wait_.watching()) return;
+    if (force) cancelDeferredKeys();
+    resetComposition(force);
+}
+
+// Resetting a word (e.g. Backspace at column zero) must not discard later
+// accepted keys. Only a change of input context owns the whole queue.
+void ClakState::resetComposition(bool force) {
     std::string app = appKey();
     std::string site = activeSite();
     if (isDeleting()) {
@@ -163,10 +173,6 @@ void ClakState::reset(bool force) {
         retired_commit_timer_.reset();
     }
     ++fallback_seq_;
-    if (surr_lag_timer_) {
-        surr_lag_timer_.reset();
-    }
-    is_surr_lag_replaying_ = false;
     repeat_handler_.cancel();
     modal_handler_.reset();
     if (profile_) {
@@ -196,10 +202,6 @@ void ClakState::reset(bool force) {
         last_vscode_uinput_commit_.clear();
     } else {
         verifier_.clearPending();
-    }
-    surr_lag_retries_ = 0;
-    if (surr_lag_timer_) {
-        surr_lag_timer_.reset();
     }
     editor_context_.reset();
     if (rust_session_) {
@@ -259,15 +261,20 @@ apps::AppProfile* ClakState::currentProfile() {
         verifier_.clearPending();
         verifier_.clearMismatches();
     }
-    syncRuntimeQuirks(app, site);
+
     int app_mode = 0;
     if (engine_ && engine_->config()) {
         app_mode = clak_config_get_app_mode(engine_->config(), app.c_str());
     }
+    bool keyboard = false;
+#ifdef CLAK_HAVE_WAYLAND_VK
+    keyboard = app_mode == 0 && engine_ && ic_ && engine_->keyboard().available(*ic_);
+#endif
+    if (!keyboard) syncRuntimeQuirks(app, site);
     bool has_url_cap = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Url);
     bool is_browser = apps::isBrowserApp(app);
     bool is_url_site = is_browser && (site == "New Tab" || site == "about:blank" || site == "address-bar");
-    bool is_url_shape = is_browser && app_mode == 0 && !apps::isMetaSite(site) && !apps::isMetaSite(app) &&
+    bool is_url_shape = is_browser && app_mode == 0 && (keyboard || (!apps::isMetaSite(site) && !apps::isMetaSite(app))) &&
                         ic_ && looksLikeUrlAutofill(ic_->surroundingText());
     // A Chromium completion may collapse after a Telex edit. Never carry the
     // previous selection into a new edit or a different field.
@@ -285,13 +292,29 @@ apps::AppProfile* ClakState::currentProfile() {
         }
     }
     bool is_address_bar = has_url_cap || is_url_site || is_url_shape || address_bar_hint_;
-    bool is_draftjs = isDraftJsEditor();
+    bool is_draftjs = !keyboard && isDraftJsEditor();
     bool is_terminal = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
 
     if (!profile_ || profile_app_ != app || profile_site_ != site ||
-        profile_autofill_ != is_address_bar || profile_draftjs_ != is_draftjs ||
+        profile_keyboard_ != keyboard || profile_autofill_ != is_address_bar || profile_draftjs_ != is_draftjs ||
         profile_terminal_ != is_terminal || profile_app_mode_ != app_mode) {
-        profile_ = apps::createAppProfile(app, site, is_address_bar, is_draftjs, is_terminal, app_mode);
+        // A virtual keyboard sees a text field, regardless of the browser tab.
+        // Keep terminal protocols, explicit user modes and URL handling intact.
+        profile_keyboard_ = keyboard;
+        if (keyboard && !is_address_bar && !is_terminal) {
+            // Keep dedicated deletion protocols, but do not inherit legacy
+            // editor profiles or their cached surrounding-text workarounds.
+            profile_ = apps::createAppProfile(app, "", false, false);
+            if (!profile_->hasCustomDeletion() && !profile_->erasesWithCommittedDel())
+                profile_ = apps::createDefaultProfile();
+        } else if (is_browser && app_mode == 0 && !is_address_bar && !is_terminal &&
+                   apps::isForceUinputSite(site)) {
+            // Older frontends need a hint when surrounding deletion silently fails.
+            // Use one shared key profile and learn timing from the field itself.
+            profile_ = apps::createDraftJsProfile();
+        } else {
+            profile_ = apps::createAppProfile(app, keyboard ? "" : site, is_address_bar, is_draftjs, is_terminal, app_mode);
+        }
         profile_app_ = app;
         profile_site_ = site;
         profile_autofill_ = is_address_bar;
@@ -300,15 +323,6 @@ apps::AppProfile* ClakState::currentProfile() {
         profile_app_mode_ = app_mode;
     }
     return profile_.get();
-}
-
-std::string ClakState::classifyGroup(const std::string& app, const std::string& site, bool is_address_bar, bool used_uinput) {
-    (void)app;
-    (void)site;
-    auto* profile = currentProfile();
-    if (is_address_bar || (profile && profile->name() == "address-bar")) return "address-bar";
-    if (used_uinput && profile->name() == "Chromium-SurroundingText") return "Chromium-Uinput";
-    return profile->name();
 }
 
 void ClakState::logLatency(const std::string& group, uint64_t start_us, const std::string& action_type, const std::string& layer) {
@@ -352,6 +366,7 @@ void ClakState::observeTransactionLatency(uint64_t elapsed_us) {
 }
 
 void ClakState::abortUinputDeletion(bool replay_keys) {
+    edit_probe_.end();
     pacing_engine_.resetEditor();
     auto& device = uinput::UinputTool::instance();
     const size_t emitted = device.cancel_pending();
@@ -369,9 +384,6 @@ void ClakState::abortUinputDeletion(bool replay_keys) {
     is_selection_deletion_ = false;
     word_used_uinput_ = false;
     uncommitted_forward_count_ = 0;
-    surr_lag_timer_.reset();
-    surr_lag_retries_ = 0;
-    is_surr_lag_replaying_ = false;
     verifier_.clearPending();
     caret_tracker_.reset();
     hotkey_handler_.clearAutofix();
@@ -401,10 +413,6 @@ void ClakState::finishUinputDeletion(uint64_t rtt_us) {
         retired_commit_timer_.reset();
     }
     ++fallback_seq_;
-    if (surr_lag_timer_) {
-        surr_lag_timer_.reset();
-    }
-    is_surr_lag_replaying_ = false;
 
     size_t exp = expectedBackspaces();
     size_t cur = currentBackspaceCount();

@@ -7,10 +7,14 @@
 #include <string>
 #include <memory>
 #include "core.h"
+#include <deque>
 #include "ime/repeat_handler.h"
 #include "ime/modal_handler.h"
 #include "ime/surrounding_verifier.h"
-#include "ime/key_buffer.h"
+#include "edit_wait.h"
+#ifdef CLAK_HAVE_WAYLAND_VK
+#include "wayland_keyboard.h"
+#endif
 #include "ime/adaptive_pacing.h"
 #include "ime/caret_tracker.h"
 #include "ime/editor_context.h"
@@ -50,7 +54,7 @@ public:
   size_t expectedBackspaces() const { return rust_session_ ? clak_session_expected_backspaces(rust_session_) : 0; }
   size_t bufferedKeysCount() const {
     size_t count = rust_session_ ? clak_session_buffered_keys_count(rust_session_) : 0;
-    count += key_buffer_.size();
+    count += deferred_keys_.size();
     return count;
   }
   size_t currentBackspaceCount() const { return rust_session_ ? clak_session_current_backspace_count(rust_session_) : 0; }
@@ -77,20 +81,47 @@ public:
   pacing::AdaptivePacingEngine& pacingEngine() { return pacing_engine_; }
   const pacing::AdaptivePacingEngine& pacingEngine() const { return pacing_engine_; }
 
+  void reportSurrounding(const fcitx::SurroundingText& text) {
+      edit_wait_.report(text);
+      edit_probe_.report(text, fcitx::now(CLOCK_MONOTONIC));
+  }
+  EditWait& editWait() { return edit_wait_; }
+
 private:
-  void executeSessionCommands(const ClakSessionCommandList& list);
+  void resetComposition(bool force);
+  void dispatchKey(fcitx::KeyEvent& event);
+  struct DeferredKey {
+    fcitx::Key raw;
+    int time;
+    bool released = false;
+  };
+  EditWait edit_wait_;
+  EditProbe edit_probe_;
+#ifdef CLAK_HAVE_WAYLAND_VK
+  vk::Delivery delivery_;
+#endif
+  void armEditTimer(uint64_t delay);
+  std::deque<DeferredKey> deferred_keys_;
+  std::unique_ptr<fcitx::EventSourceTime> edit_timer_;
+  bool deferKey(fcitx::KeyEvent& event);
+  void drainDeferredKeys(bool flush);
+  void cancelDeferredKeys();
+  struct KeyTiming {
+    apps::UinputPacing pacing;
+    uint32_t pre_delay;
+  };
+  KeyTiming prepareUinput(uint64_t now_us, size_t count, bool readable, bool completion, bool clear_completion);
+  void executeSessionCommands(const ClakSessionCommandList& list, const KeyTiming* timing = nullptr, bool fallback = false);
   void handleSafetyTimeout(uint64_t deadline_us);
   void abortUinputDeletion(bool replay_keys);
   bool handleKey(const fcitx::Key& key);
   bool triggerShiftAutoFix() { return hotkey_handler_.triggerShiftAutoFix(); }
-  void replayBufferedKeys(const std::string& initial_batch = "");
   std::string activeSite() { return editor_context_.activeSite(); }
   void doCommitString(const std::string& text);
   void doCommitDirect(const std::string& text);
   bool shouldDirectCommitPrintableKey(uint32_t sym, bool has_ctrl_alt, uint64_t now_us);
   void forwardBackspacePressRelease(size_t count);
   bool scheduleForwardBackspaceFallback(size_t count, const std::string& commit_str, const std::string& app);
-  std::string classifyGroup(const std::string& app, const std::string& site, bool is_autofill, bool used_uinput);
   void syncRuntimeQuirks(const std::string& app, const std::string& site);
   void persistRuntimeQuirks(const std::string& app, const std::string& site);
   void logLatency(const std::string& group, uint64_t start_us, const std::string& action_type, const std::string& layer = "");
@@ -135,9 +166,6 @@ private:
   std::unique_ptr<fcitx::EventSourceTime> commit_timer_;
   std::unique_ptr<fcitx::EventSourceTime> retired_commit_timer_;
   uint64_t fallback_seq_{0};
-  std::unique_ptr<fcitx::EventSourceTime> surr_lag_timer_;
-  bool is_surr_lag_replaying_{false};
-  uint32_t surr_lag_retries_{0};
   uint64_t last_key_time_us_{0};
   uint64_t last_key_interval_us_{0};
   uint64_t last_uinput_finish_time_us_{0};
@@ -152,7 +180,6 @@ private:
   RepeatHandler repeat_handler_;
   ModalHandler modal_handler_;
   SurroundingVerifier verifier_;
-  KeyBuffer key_buffer_;
   pacing::AdaptivePacingEngine pacing_engine_;
   CaretTracker caret_tracker_;
   EditorContextDetector editor_context_;
@@ -162,6 +189,7 @@ private:
   std::string profile_app_;
   std::string profile_site_;
   std::string applied_quirk_key_;
+  bool profile_keyboard_{false};
   bool profile_autofill_{false};
   bool profile_draftjs_{false};
   bool profile_terminal_{false};
