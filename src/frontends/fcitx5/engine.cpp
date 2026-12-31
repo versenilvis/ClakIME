@@ -64,7 +64,7 @@ ClakEngine::ClakEngine(fcitx::Instance* instance)
           auto* ic = static_cast<fcitx::SurroundingTextUpdatedEvent&>(event).inputContext();
           if (!ic || ic != focused_context_.get() || instance_->inputMethodEngine(ic) != this ||
               ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) return;
-          if (auto* state = ic->propertyFor(&factory_)) state->editWait().report(ic->surroundingText());
+          if (auto* state = ic->propertyFor(&factory_)) state->reportSurrounding(ic->surroundingText());
       }));
   // pre-warm uinput device so kernel and libinput enumerate it before first use
   uinput::UinputTool::instance();

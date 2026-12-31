@@ -20,10 +20,15 @@ struct EditField {
     bool surrounding = false;
     bool requireKeys = false;
 
+    bool ordinaryKeyboard() const {
+        return keyboardReady && !selected && !completion && !modified && !sensitive &&
+               !custom && !committedDel && !browserBackspace;
+    }
+
     EditRoute route() const {
         if (committedDel) return EditRoute::CommittedDel;
         if (browserBackspace) return EditRoute::Forward;
-        if (keyboardReady && !selected && !completion && !modified && !sensitive && !custom)
+        if (ordinaryKeyboard())
             return EditRoute::Keyboard;
         if (requireKeys) return EditRoute::Uinput;
         if (surrounding) return EditRoute::Surrounding;

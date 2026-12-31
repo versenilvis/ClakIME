@@ -81,10 +81,12 @@ public:
     void updateAppQuirks(const std::string& app, const std::string& site, const RuntimeAppQuirks& quirks);
     void onMouseClick();
     fcitx::FactoryFor<ime::ClakState>& factory() { return factory_; }
+    ime::EditStats& editStats() { return edit_stats_; }
     bool checkBinaryReplaced();
     bool isBinaryReplaced() const { return binary_replaced_; }
 
 private:
+    ime::EditStats edit_stats_;
     fcitx::Instance* instance_;
 #ifdef CLAK_HAVE_WAYLAND_VK
     vk::Keyboard keyboard_{instance_};

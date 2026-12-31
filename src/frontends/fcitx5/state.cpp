@@ -261,7 +261,7 @@ apps::AppProfile* ClakState::currentProfile() {
         verifier_.clearPending();
         verifier_.clearMismatches();
     }
-    syncRuntimeQuirks(app, site);
+
     int app_mode = 0;
     if (engine_ && engine_->config()) {
         app_mode = clak_config_get_app_mode(engine_->config(), app.c_str());
@@ -270,6 +270,7 @@ apps::AppProfile* ClakState::currentProfile() {
 #ifdef CLAK_HAVE_WAYLAND_VK
     keyboard = app_mode == 0 && engine_ && ic_ && engine_->keyboard().available(*ic_);
 #endif
+    if (!keyboard) syncRuntimeQuirks(app, site);
     bool has_url_cap = ic_ && ic_->capabilityFlags().test(fcitx::CapabilityFlag::Url);
     bool is_browser = apps::isBrowserApp(app);
     bool is_url_site = is_browser && (site == "New Tab" || site == "about:blank" || site == "address-bar");
@@ -300,8 +301,12 @@ apps::AppProfile* ClakState::currentProfile() {
         // A virtual keyboard sees a text field, regardless of the browser tab.
         // Keep terminal protocols, explicit user modes and URL handling intact.
         profile_keyboard_ = keyboard;
-        if (is_browser && app_mode == 0 && !is_address_bar && !is_terminal && keyboard) {
-            profile_ = apps::createDefaultProfile();
+        if (keyboard && !is_address_bar && !is_terminal) {
+            // Keep dedicated deletion protocols, but do not inherit legacy
+            // editor profiles or their cached surrounding-text workarounds.
+            profile_ = apps::createAppProfile(app, "", false, false);
+            if (!profile_->hasCustomDeletion() && !profile_->erasesWithCommittedDel())
+                profile_ = apps::createDefaultProfile();
         } else if (is_browser && app_mode == 0 && !is_address_bar && !is_terminal &&
                    apps::isForceUinputSite(site)) {
             // Older frontends need a hint when surrounding deletion silently fails.
@@ -361,6 +366,7 @@ void ClakState::observeTransactionLatency(uint64_t elapsed_us) {
 }
 
 void ClakState::abortUinputDeletion(bool replay_keys) {
+    edit_probe_.end();
     pacing_engine_.resetEditor();
     auto& device = uinput::UinputTool::instance();
     const size_t emitted = device.cancel_pending();

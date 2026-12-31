@@ -300,20 +300,31 @@ uint64_t Keyboard::advance(fcitx::InputContext& ic, ime::EditWait& wait, Deliver
         d = {};
         return 0;
     }
-    const bool paced = !flush && wait.mode() == ime::EditMode::Paced;
-    const bool erase = d.keys[d.next].code == 14;
-    c->send(d, paced ? d.next + 1 : d.keys.size(), now);
+    // Coalesce adjacent strokes unless the field has shown a specific
+    // failure at their boundary. Only the final batch needs a sync callback.
+    size_t end = d.keys.size();
+    uint32_t gap = 0;
+    if (!flush) {
+        for (size_t i = d.next + 1; i < end; ++i) {
+            gap = wait.gapAfter(i, end);
+            if (gap) {
+                end = i;
+                break;
+            }
+        }
+    }
+    c->send(d, end, now);
     const bool last = d.next == d.keys.size();
     if (last) wait.sent(now);
-    if (flush || wait.mode() == ime::EditMode::Fast) {
+    if (flush) {
         d = {};
         return 0;
     }
-    if (erase || last) {
+    if (last) {
         c->fence();
         d.timeout = now + 20000;
     }
-    d.resume = now + (last ? 0 : erase ? 2000 : 1000);
+    d.resume = now + gap;
     return last ? 1000 : d.resume - now;
 }
 } // namespace clak::vk

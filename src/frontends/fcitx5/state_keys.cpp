@@ -75,6 +75,7 @@ bool ClakState::isAutofillCertain(const fcitx::SurroundingText& surr) {
 
 
 bool ClakState::handleKey(const fcitx::Key& key) {
+    edit_probe_.end();
     if (key.isModifier()) {
         return false;
     }
@@ -120,7 +121,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     std::string app = appKey();
     std::string site = activeSite();
     auto* profile = currentProfile();
-    const bool keyboard = profile_keyboard_;
+    const bool keyboard = profile_keyboard_ && !profile->hasCustomDeletion() &&
+                          !profile->erasesWithCommittedDel();
     bool is_draftjs = !keyboard && isDraftJsEditor();
     bool is_gecko = !keyboard && config::isGeckoApp(app);
 
@@ -175,9 +177,9 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     if (profile->preventsUinput()) {
         verifier_.setRichTextEditor(false);
         verifier_.setDraftJsEditor(false);
-    } else if (!is_gecko && has_surrounding && surr.isValid()) {
+    } else if (!keyboard && !is_gecko && has_surrounding && surr.isValid()) {
         const std::string& text = surr.text();
-        if (!keyboard && !config::isVSCodeApp(app) && config::isDraftJsSite(site) &&
+        if (!config::isVSCodeApp(app) && config::isDraftJsSite(site) &&
             text.size() >= 2 && text.compare(text.size() - 2, 2, "\n\n") == 0) {
             verifier_.setDraftJsEditor(true);
             verifier_.setRichTextEditor(true);
@@ -188,13 +190,13 @@ bool ClakState::handleKey(const fcitx::Key& key) {
 
     bool valid_surr = has_surrounding && surr.isValid() &&
                       surr.cursor() <= surr.text().size() &&
-                      !verifier_.isRichTextEditor();
+                      (keyboard || !verifier_.isRichTextEditor());
     bool use_surrounding = valid_surr && profile->allowsSurroundingText();
 
     // detect xterm.js in vscode / electron ides (invalid or frozen surrounding cursor)
     bool is_printable = (!key_str.empty() && sym < 0xff00);
     bool is_bs_on_text = (sym == FcitxKey_BackSpace && surr.cursor() > 0);
-    if (!profile->preventsUinput() && config::isVSCodeApp(app) && !has_ctrl_alt) {
+    if (!keyboard && !profile->preventsUinput() && config::isVSCodeApp(app) && !has_ctrl_alt) {
         if ((!has_surrounding || !surr.isValid()) && is_printable) {
             vscode_invalid_surr_count_++;
             if (vscode_invalid_surr_count_ >= 2) {
@@ -252,7 +254,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
     }
 
-    bool skip_verify = is_gecko || profile->preventsUinput();
+    bool skip_verify = keyboard || is_gecko || profile->preventsUinput();
     if (verifier_.isPending() && use_surrounding && !skip_verify) {
         bool was_draft = verifier_.isDraftJsEditorDirect();
         verifier_.verify(toSnapshot(surr));
@@ -303,13 +305,12 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     field.committedDel = profile_->erasesWithCommittedDel();
     field.custom = profile_->hasCustomDeletion();
     field.surrounding = use_surrounding;
-    field.requireKeys = completion || shouldUseUinput(use_surrounding, 0, surr);
+    field.requireKeys = completion || (!field.ordinaryKeyboard() && shouldUseUinput(use_surrounding, 0, surr));
     const auto preferred = field.route();
     // A bounded fallback applies only to future ordinary keyboard edits.
     // Never route a selection, a shortcut or an in-flight edit through it.
-    const bool bypass = preferred == EditRoute::Keyboard && !completion && edit_wait_.fallback() &&
-                        uinput::UinputTool::instance().directAvailable();
-    const auto route = bypass ? EditRoute::Uinput : preferred;
+    const auto route = edit_wait_.select(preferred, completion,
+        edit_wait_.fallback() && uinput::UinputTool::instance().directAvailable());
     const auto deletion_mode = sessionMode(route);
     const bool clear_completion = ardia_palette && route == EditRoute::Uinput;
     const uint32_t autofill_extra = has_autofill_selection || clear_completion;
@@ -351,6 +352,8 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         }
     }
 #ifdef CLAK_HAVE_WAYLAND_VK
+    if (batch && route == EditRoute::Keyboard)
+        edit_wait_.track(utils::isLogEnabled() ? &engine_->editStats() : nullptr);
     if (batch && route == EditRoute::Keyboard &&
         (!is_address_bar || (valid_surr && cursor == surr.cursor() && anchor == cursor &&
                              cursor == utils::utf8CharCount(surr.text()) &&
@@ -378,7 +381,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
         else pacing_engine_.resetEditor();
     }
     if (batch) {
-        if (bypass) edit_wait_.usedFallback();
+        if (route != preferred) edit_wait_.usedFallback();
         timing = prepareUinput(now_us, batch, readable, completion || ardia_direct, clear_completion);
         const auto& [pacing, pre_delay] = timing;
         // Hidden inline completion consumes the first Backspace.
@@ -402,7 +405,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
                            " pre_ms=" + std::to_string(pre_delay) +
                            " verified=" + std::to_string(pacing_engine_.verifiedEdits()));
         }
-        if (valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
+        if (!keyboard && valid_surr && surr.cursor() < 1 && !config::isVSCodeApp(app) && !currentProfile()->preventsUinput()) {
             surr_cursor_underflow_count_++;
             if (surr_cursor_underflow_count_ >= 3) {
                 verifier_.setRichTextEditor(true);
@@ -449,7 +452,7 @@ bool ClakState::handleKey(const fcitx::Key& key) {
     } else {
         hotkey_handler_.clearAutofix();
     }
-    executeSessionCommands(cmds, batch ? &timing : nullptr);
+    executeSessionCommands(cmds, batch ? &timing : nullptr, batch && preferred == EditRoute::Keyboard);
     last_text_len_ = 0;
     return true;
 }

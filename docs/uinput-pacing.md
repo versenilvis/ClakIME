@@ -55,6 +55,8 @@ Khi không có bàn phím ảo phù hợp, Clak xét khả năng sửa trực ti
 
 ## 4. Virtual Keyboard trên Wayland với Fcitx5
 
+WVK là giao thức gửi phím của compositor. Không cần cài thêm bàn phím ảo. Clak hiện chạy dưới dạng addon Fcitx5 để nhận phím vật lý, quản lý focus, theo dõi con trỏ và nhận phản hồi văn bản. Trên đường này không cần khởi động thêm IBus. Một frontend độc lập sẽ phải tự xử lý những việc đó qua [input-method-v2](https://wayland.app/protocols/input-method-unstable-v2).
+
 Clak tự bật khi kết nối Wayland của Fcitx5 cung cấp cả `zwp_virtual_keyboard_manager_v1` và `zwp_input_method_manager_v2` với một seat. Đã thử trên Hyprland. Trên compositor khác, việc công bố giao thức chưa đảm bảo ứng dụng xử lý đúng bảng phím. Khi chạy Fcitx5 trực tiếp, dùng `CLAK_WAYLAND_VK=0 just restart` để tắt cho lần chạy này và `just restart` để trở lại mặc định. Có thể bỏ phần này khi biên dịch bằng `-DCLAK_WAYLAND_VK=OFF`.
 
 Trong ngữ cảnh `wayland_v2` đang có focus, Clak ưu tiên phát Backspace và phím chữ trên cùng bàn phím ảo cho lượt thay đủ điều kiện. Ví dụ, khi gõ `aa`, Clak gửi Backspace rồi gửi phím mang ký tự `â`. Đường này dùng kết nối Wayland của Fcitx5, không cần quyền mở `/dev/uinput` và không dùng preedit. Khi bật log, tìm `layer=wayland-vk` để biết lượt nào thực sự dùng đường này.
@@ -73,21 +75,40 @@ Khi hai bàn phím dùng chung mã evdev, ứng dụng có thể chỉ nhận l�
 
 Bảng phím WVK dùng 24 mã dấu câu và bàn phím số phụ, tránh toàn bộ phím chữ và hàng số chính. Mỗi mã có bốn nhóm XKB, mỗi nhóm có hai mức chọn bằng Mod3. Clak đưa nhóm và Mod3 về 0 cuối mỗi lần gửi. Cách này vẫn có thể trùng mã nếu người dùng giữ một trong các phím dấu câu hoặc số phụ đó.
 
-Mỗi ngữ cảnh bắt đầu ở **Burst**. [Bộ phát WVK](../src/frontends/fcitx5/wayland_keyboard.cpp) cấp dấu thời gian riêng cho từng lần nhấn và nhả. Callback `wl_display_sync` chỉ cho biết compositor đã xử lý các yêu cầu trước đó. Clak theo dõi thêm chữ trước con trỏ và vị trí con trỏ kể cả khi chưa có phím mới. Khi ô nhập báo khớp trong 4 ms đầu và chưa có phím chờ, Clak kiểm tra lại ở mốc 4 ms để tránh học từ trạng thái tạm thời. Cơ chế này dùng chung cho các ô nhập, không tra tên website để chọn nhịp.
+Bản thử nghiệm trước tham khảo ba chế độ trong [TypeMode của vi-ime](https://github.com/nhanth87/vi-ime/blob/f4dd5b5c44d2399330ef7bb7fa97a9de94fee2fb/crates/vi-daemon/src/wayland/viet_typer.rs#L207-L221). Hiện Clak tính thời điểm gửi từng nhóm phím từ phản hồi của ô nhập. Những ô thông thường đủ điều kiện dùng WVK bỏ qua các quy tắc sửa lỗi dành cho ứng dụng và website cũ. Cấu hình do người dùng ép, giao thức xóa riêng, gợi ý địa chỉ và vùng chọn vẫn có kiểm tra riêng.
 
-| Chế độ | Cách phát | Khi nào đổi |
-|---|---|---|
-| Burst | Phát cả lượt, đồng bộ bất đồng bộ một lần | Sau 5 lượt liên tiếp khớp trong 6 ms, thử Fast |
-| Fast | Phát cả lượt, bỏ bước đồng bộ compositor, vẫn kiểm tra kết quả | Quay về Burst nếu chậm hoặc thiếu bằng chứng |
-| Paced | Chờ đồng bộ và ít nhất 2 ms sau mỗi Backspace, giãn các chữ 1 ms và đồng bộ cuối lượt | Sau 5 lượt khớp liên tiếp, thử lại Burst |
+Mỗi lần chuyển focus, cả ba khoảng nghỉ trở về 0. [Bộ phát WVK](../src/frontends/fcitx5/wayland_keyboard.cpp) gom các phím liền nhau cho đến điểm cần nghỉ và yêu cầu đồng bộ một lần ở cuối lượt. Callback `wl_display_sync` chỉ xác nhận compositor đã xử lý các yêu cầu trước đó. Clak còn kiểm tra chữ trước con trỏ và vị trí con trỏ. Nếu ô nhập báo khớp trong 4 ms đầu và chưa có phím chờ, Clak kiểm tra lại ở mốc 4 ms.
+
+| Dữ liệu sau thời gian chờ | Khoảng nghỉ tăng cho lượt tiếp theo |
+|---|---|
+| Chữ cũ còn nguyên và chữ mới đã chèn | Sau khi xóa (`replace_us`), thêm cả giữa các Backspace (`erase_us`) nếu xóa nhiều ký tự |
+| Đã xóa nhưng thiếu toàn bộ chữ mới hoặc thiếu ký tự đầu | Sau khi xóa (`replace_us`) |
+| Thiếu một ký tự ở giữa hoặc cuối phần mới | Giữa các ký tự chèn (`insert_us`) |
+
+Mỗi lỗi đủ bằng chứng tăng khoảng nghỉ liên quan thêm 750 µs, tối đa 2 ms. Mỗi lượt xác nhận đúng giảm 250 µs ở những bước đã dùng. Ví dụ, thay một chữ không giúp đánh giá khoảng nghỉ giữa hai chữ. Với chuỗi dài, Clak chia nhóm để tổng thời gian nghỉ đặt trước không vượt 2 ms mỗi bước và 6 ms cả lượt. Độ trễ thực tế còn phụ thuộc vào hệ thống.
+
+Khi ô nhập xác nhận đúng, Clak lấy thời gian phản hồi cộng 2 ms làm mục tiêu cho hạn chờ. Hạn chờ tăng ngay khi mục tiêu cao hơn và giảm một phần tư chênh lệch khi mục tiêu thấp hơn. Ô nhập phản hồi chậm nhưng đúng không làm giãn phím.
 
 Clak kiểm tra lại sau tối đa 2 ms mỗi lượt. Thời gian chờ phản hồi của ô nhập tính từ lúc gửi phím cuối, khởi đầu ở 12 ms và điều chỉnh trong khoảng 6–20 ms. Khi không có dữ liệu đối chiếu hoặc ô nhập liên tục im lặng hay trả dữ liệu cũ, Clak dùng 8 ms. Khi dữ liệu ban đầu khớp chính xác phần cần xóa và kết quả còn thiếu hoặc dư đúng đoạn dự đoán, Clak cho phép tổng cộng 36 ms để tránh nhầm trạng thái trung gian với lỗi. Các giới hạn này là thời điểm đặt timer, không phải cam kết độ trễ của ứng dụng.
 
-Nếu dấu hiệu mất hoặc dư chữ vẫn còn, Clak chuyển sang Paced. Sau 3 lần liên tiếp, nếu có thiết bị uinput sẵn sàng, 3 lượt thay chữ thường tiếp theo đi qua uinput rồi thử lại WVK. Callback đồng bộ trễ riêng lẻ không kích hoạt đường dự phòng. Không phát lại lượt đã gửi. Tắt tùy chọn thích ứng để giữ Burst.
+Sau 3 lượt liên tiếp có bằng chứng mất hoặc dư chữ, nếu có thiết bị uinput sẵn sàng, 3 lượt thay chữ thường tiếp theo đi qua uinput rồi thử lại WVK. Callback đồng bộ trễ riêng lẻ không kích hoạt đường dự phòng. Không phát lại lượt đã gửi. Tắt tùy chọn thích ứng để giữ các khoảng nghỉ ở 0.
 
-Log `[EDIT]` ghi chế độ hiện tại, kết quả, chế độ tiếp theo, thời gian chờ và số lượt dự phòng còn lại. `confirmed` yêu cầu dữ liệu gốc tin cậy, phần trước con trỏ và vị trí mới khớp. `suffix` chỉ khớp phần đuôi. `silent`, `frozen` và `unverified` không đủ kết luận sai chữ. `missing` và `duplicate` mô tả dữ liệu ứng dụng báo ở cuối thời gian chờ.
+Log `[EDIT]` ghi kết quả, ba khoảng nghỉ cho lần sau, thời gian chờ và số lượt dự phòng còn lại. `confirmed` yêu cầu dữ liệu gốc tin cậy, phần trước con trỏ và vị trí mới khớp. `suffix` chỉ khớp phần đuôi. `silent`, `frozen` và `unverified` không đủ kết luận sai chữ. `missing` và `duplicate` mô tả dữ liệu ứng dụng báo ở cuối thời gian chờ.
 
 Khi các chữ cái đến cách nhau dưới 40 ms trên đường WVK, Clak tiếp tục từ đang gõ bằng trạng thái trong engine để tránh dựng lại từ theo dữ liệu cũ. Vùng chọn và thanh địa chỉ vẫn dùng các kiểm tra riêng. Khi gặp phím tắt hay di chuyển con trỏ, Clak xử lý các phím đã nhận trước. Khi mất focus hoặc chuyển sang ô nhạy cảm, Clak hủy hàng đợi. Log `[EDIT] queued` và `[EDIT] resume` cho biết số phím đang chờ.
+
+### Đọc thống kê Fcitx5
+
+Khi bật debug, xem dòng mới nhất của từng backend trong phiên Fcitx5 hiện tại.
+
+```sh
+grep -F '[EDIT_STATS]' /tmp/clak.log | awk '{last[$3]=$0} END {for (b in last) print last[b]}'
+```
+
+- `edits` đếm lượt thay đã đánh giá. `confirmed_pct` là tỷ lệ xác nhận trên tổng số lượt, làm tròn xuống. `unknown` gồm cả lượt thiếu dữ liệu và lượt bị hủy. Tỷ lệ xác nhận thấp chưa đủ để kết luận sai chữ.
+- `mean_confirm_us` là thời gian trung bình từ lúc bắt đầu thay đến khi xác nhận khớp, tính riêng các lượt đã xác nhận. Với WVK, thời gian này gồm cả thời gian phát phím và kiểm tra lại. Các đường khác chỉ quan sát phản hồi đến trước phím tiếp theo trong tối đa 250 ms, không bắt người gõ chờ.
+- `mismatch` đếm các sai lệch có bằng chứng trên WVK. Ngoài mất toàn bộ và chèn dư, `partial` cho biết phần thay thiếu đúng một ký tự Unicode, phần trước đoạn xóa vẫn khớp và ô nhập đã báo thay đổi. Clak chờ đủ 36 ms sau phím cuối trước khi kết luận.
+- `fallback_edits` đếm lượt được chuyển đến backend dự phòng. `wvk_switches` là tổng số lần bắt đầu dùng uinput tạm thời do scheduler WVK trong cả phiên, ghi lặp lại trên các dòng thống kê. Một lần chuyển có thể gồm ba lượt thay. Khi không có uinput, Clak tiếp tục dùng WVK với các khoảng nghỉ đã học. Các dòng thống kê không chứa chữ đã gõ.
 
 ## 5. GNOME Wayland với IBus
 

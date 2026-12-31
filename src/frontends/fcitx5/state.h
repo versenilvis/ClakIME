@@ -81,6 +81,10 @@ public:
   pacing::AdaptivePacingEngine& pacingEngine() { return pacing_engine_; }
   const pacing::AdaptivePacingEngine& pacingEngine() const { return pacing_engine_; }
 
+  void reportSurrounding(const fcitx::SurroundingText& text) {
+      edit_wait_.report(text);
+      edit_probe_.report(text, fcitx::now(CLOCK_MONOTONIC));
+  }
   EditWait& editWait() { return edit_wait_; }
 
 private:
@@ -92,6 +96,7 @@ private:
     bool released = false;
   };
   EditWait edit_wait_;
+  EditProbe edit_probe_;
 #ifdef CLAK_HAVE_WAYLAND_VK
   vk::Delivery delivery_;
 #endif
@@ -106,7 +111,7 @@ private:
     uint32_t pre_delay;
   };
   KeyTiming prepareUinput(uint64_t now_us, size_t count, bool readable, bool completion, bool clear_completion);
-  void executeSessionCommands(const ClakSessionCommandList& list, const KeyTiming* timing = nullptr);
+  void executeSessionCommands(const ClakSessionCommandList& list, const KeyTiming* timing = nullptr, bool fallback = false);
   void handleSafetyTimeout(uint64_t deadline_us);
   void abortUinputDeletion(bool replay_keys);
   bool handleKey(const fcitx::Key& key);

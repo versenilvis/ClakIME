@@ -1685,7 +1685,7 @@ TEST_F(ClakStateTest, EditSchedulerStopsDrainingWhenAnotherEditStarts) {
 } // namespace clak::test
 
 namespace clak::test {
-using ime::EditMode;
+using ime::EditSpacing;
 
 class EditFeedback : public ::testing::Test {
 protected:
@@ -1709,16 +1709,155 @@ protected:
     }
 };
 
-TEST_F(EditFeedback, StartsInBurstAndOnlySpeedsUpOnVerifiedEdits) {
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
-    for (int i = 0; i < 4; ++i) success();
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+TEST_F(EditFeedback, PartialInsertionNeedsExactBaseAndGraceBeforeFallback) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    for (int i = 0; i < 3; ++i) {
+        time += 50000;
+        field.setText("🙂chon", 5, 5);
+        wait.startKeyboard(field, 2, "ọn", time, true);
+        EXPECT_GT(report("🙂chn", 4, 15000), 0u);
+        EXPECT_FALSE(wait.fallback());
+        EXPECT_EQ(report("🙂chn", 4, 36000), 0u);
+    }
+    EXPECT_TRUE(wait.fallback());
+    const auto& totals = stats.get(ime::EditRoute::Keyboard);
+    EXPECT_EQ(totals.mismatches, 3u);
+    EXPECT_EQ(totals.confirmed, 0u);
     success();
-    EXPECT_EQ(wait.mode(), EditMode::Fast);
-    success(11000);
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(totals.confirmed, 1u);
+    EXPECT_EQ(totals.edits, 4u);
+}
+
+TEST_F(EditFeedback, UnrelatedEditsAndQuietFieldsAreNotLosses) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    for (auto text : {"🙂xi", "🙂tà", "🙂tx"}) {
+        begin();
+        EXPECT_EQ(report(text, 3, 40000), 0u);
+    }
+    begin(false);
+    EXPECT_EQ(report("🙂ti", 3, 40000), 0u);
     begin();
-    EXPECT_GT(wait.remaining(field, time), 11000u);
+    EXPECT_EQ(wait.remaining(field, time + 40000), 0u);
+    begin();
+    EXPECT_EQ(report("🙂tie", 4, 40000), 0u);
+    begin();
+    EXPECT_GT(report("🙂ti", 3, 14000), 0u);
+    EXPECT_EQ(report("🙂tiế", 4, 22000), 0u);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+    EXPECT_FALSE(wait.fallback());
+    const auto& totals = stats.get(ime::EditRoute::Keyboard);
+    EXPECT_EQ(totals.edits, 7u);
+    EXPECT_EQ(totals.mismatches, 0u);
+    EXPECT_EQ(totals.confirmed, 1u);
+    EXPECT_EQ(totals.confirmedUs, 22000u);
+}
+
+TEST_F(EditFeedback, MissingScalarAtAnyPosition) {
+    for (auto text : {"🙂tếể", "🙂táể", "🙂táế"}) {
+        begin();
+        wait.startKeyboard(field, 2, "áếể", time, true);
+        EXPECT_EQ(report(text, 4, 37000), 0u);
+        EXPECT_NE(wait.spacing(), EditSpacing{});
+    }
+    EXPECT_TRUE(wait.fallback());
+}
+
+TEST_F(EditFeedback, StatsCountFromStartAndNeverCountACancelTwice) {
+    ime::EditStats stats;
+    wait.track(&stats);
+    wait.setAdaptive(false);
+    begin();
+    wait.sent(time + 5000);
+    EXPECT_EQ(report("🙂tiế", 4, 7000), 0u);
+    begin();
+    wait.cancel();
+    wait.cancel();
+    const auto& totals = stats.get(ime::EditRoute::Keyboard);
+    EXPECT_EQ(totals.edits, 2u);
+    EXPECT_EQ(totals.confirmed, 1u);
+    EXPECT_EQ(totals.confirmedUs, 7000u);
+}
+
+TEST_F(EditFeedback, LegacyStatsRequireActualFeedbackAndStaySeparate) {
+    ime::EditStats stats;
+    ime::EditProbe probe;
+    for (auto route : {ime::EditRoute::Uinput, ime::EditRoute::Surrounding, ime::EditRoute::Forward,
+                       ime::EditRoute::Custom, ime::EditRoute::CommittedDel}) {
+        field.setText("🙂tie", 4, 4);
+        probe.begin(stats, route, field, 2, "iế", 100, true);
+        field.setText("🙂t", 2, 2);
+        probe.report(field, 500);
+        field.setText("🙂xiế", 4, 4);
+        probe.report(field, 700);
+        field.setText("🙂tiế", 4, 3);
+        probe.report(field, 800);
+        field.setText("🙂tiế", 4, 4);
+        probe.report(field, 1000);
+        probe.report(field, 2000);
+        probe.begin(stats, route, field, 1, "a", 3000);
+        field.setText("🙂tia", 4, 4);
+        probe.report(field, 300000);
+        probe.end();
+        const auto& totals = stats.get(route);
+        EXPECT_EQ(totals.edits, 2u);
+        EXPECT_EQ(totals.confirmed, 1u);
+        EXPECT_EQ(totals.confirmedUs, 900u);
+        EXPECT_EQ(totals.fallbacks, 1u);
+    }
+    EXPECT_EQ(stats.get(ime::EditRoute::Keyboard).edits, 0u);
+}
+
+TEST_F(EditFeedback, ConfirmationTimeAdjustsOnlyTheDeadline) {
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 12000u);
+    EXPECT_EQ(report("🙂tiế", 4, 2000), 0u);
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 10500u);
+    EXPECT_EQ(report("🙂tiế", 4, 11000), 0u);
+    begin();
+    EXPECT_EQ(wait.remaining(field, time), 13000u);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, MissingInitialAndLaterLettersAffectDifferentBoundaries) {
+    begin();
+    EXPECT_EQ(report("🙂tế", 3, 37000), 0u);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{0, 750, 0}));
+    begin();
+    EXPECT_EQ(wait.gapAfter(1, 4), 0u);
+    EXPECT_EQ(wait.gapAfter(2, 4), 750u);
+    EXPECT_EQ(wait.gapAfter(3, 4), 0u);
+    EXPECT_EQ(report("🙂ti", 3, 37000), 0u);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{0, 750, 750}));
+    field.setText("d", 1, 1);
+    wait.startKeyboard(field, 1, "đ", time, true);
+    EXPECT_EQ(report("đ", 1, 2000), 0u);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{0, 500, 750}));
+    for (int i = 0; i < 3; ++i) success();
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, LongReplacementKeepsTotalSpacingBounded) {
+    for (int i = 0; i < 4; ++i) {
+        begin();
+        EXPECT_EQ(report("🙂tieiế", 6, 37000), 0u);
+        begin();
+        EXPECT_EQ(report("🙂ti", 3, 37000), 0u);
+    }
+    EXPECT_EQ(wait.spacing(), (EditSpacing{2000, 2000, 2000}));
+    for (size_t n = 1; n <= 16; ++n) {
+        field.setText(std::string(n, 'a'), n, n);
+        wait.startKeyboard(field, n, std::string(16, 'b'), time, true);
+        uint32_t total = 0;
+        for (size_t i = 1; i < n + 16; ++i) total += wait.gapAfter(i, n + 16);
+        EXPECT_LE(total, 6000u);
+        EXPECT_EQ(wait.gapAfter(n, n + 16), 2000u);
+        EXPECT_EQ(wait.gapAfter(n + 16, n + 16), 0u);
+        wait.cancel();
+    }
 }
 
 TEST_F(EditFeedback, IdleConfirmationDoesNotRewardTransientText) {
@@ -1727,44 +1866,77 @@ TEST_F(EditFeedback, IdleConfirmationDoesNotRewardTransientText) {
     wait.report(field);
     EXPECT_GT(wait.remaining(field, time + 1000, true), 0u);
     EXPECT_EQ(report("🙂tieiế", 6, 38000), 0u);
-    EXPECT_EQ(wait.mode(), EditMode::Paced);
+    EXPECT_NE(wait.spacing(), EditSpacing{});
 }
 
 TEST_F(EditFeedback, DeletionBeforeInsertionIsNotAnError) {
     begin();
     EXPECT_GT(report("🙂t", 2, 13000), 0u);
     EXPECT_EQ(report("🙂tiế", 4, 24000), 0u);
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
     EXPECT_FALSE(wait.fallback());
 }
 
 TEST_F(EditFeedback, DuplicateOrMissingInsertionSlowsDownThenRecovers) {
     begin();
     EXPECT_EQ(report("🙂tieiế", 6, 37000), 0u);
-    EXPECT_EQ(wait.mode(), EditMode::Paced);
+    EXPECT_NE(wait.spacing(), EditSpacing{});
     begin();
     EXPECT_EQ(report("🙂t", 2, 37000), 0u);
     EXPECT_FALSE(wait.fallback());
-    for (int i = 0; i < 5; ++i) success(9000);
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), (EditSpacing{750, 1500, 0}));
+    for (int i = 0; i < 6; ++i) success(9000);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
     for (int i = 0; i < 5; ++i) success();
-    EXPECT_EQ(wait.mode(), EditMode::Fast);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, SilentSnapshotCannotTriggerFallbackWithoutAReport) {
+    for (int i = 0; i < 5; ++i) {
+        begin();
+        field.setText("🙂t", 2, 2);
+        EXPECT_EQ(wait.remaining(field, time + 40000), 0u);
+    }
+    EXPECT_FALSE(wait.fallback());
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
+}
+
+TEST_F(EditFeedback, OnlyOrdinaryKeyboardReplacementsUseAnAvailableFallback) {
+    using ime::EditRoute;
+    ime::EditField field;
+    field.keyboardReady = true;
+    const auto preferred = field.route();
+    EXPECT_EQ(wait.select(preferred, false, true), EditRoute::Keyboard);
+    wait.syncFailed();
+    EXPECT_EQ(wait.select(preferred, true, true), EditRoute::Keyboard);
+    EXPECT_EQ(wait.select(preferred, false, false), EditRoute::Keyboard);
+    for (const auto route : {EditRoute::Surrounding, EditRoute::Custom, EditRoute::Forward,
+                             EditRoute::Uinput, EditRoute::CommittedDel})
+        EXPECT_EQ(wait.select(route, false, true), route);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(wait.select(preferred, false, true), EditRoute::Uinput);
+        wait.usedFallback();
+    }
+    EXPECT_EQ(wait.select(preferred, false, true), EditRoute::Keyboard);
 }
 
 TEST_F(EditFeedback, FallbackIsTemporaryAndLocalToTheField) {
+    ime::EditStats stats;
+    wait.track(&stats);
     for (int i = 0; i < 3; ++i) {
         begin();
         EXPECT_EQ(report("🙂t", 2, 36000), 0u);
     }
     ime::EditWait other;
     EXPECT_FALSE(other.fallback());
-    EXPECT_EQ(other.mode(), EditMode::Burst);
+    EXPECT_EQ(other.spacing(), EditSpacing{});
     for (int i = 0; i < 3; ++i) {
         ASSERT_TRUE(wait.fallback());
         wait.usedFallback();
+        EXPECT_EQ(stats.keyboardSwitches, 1u);
     }
     EXPECT_FALSE(wait.fallback());
-    EXPECT_EQ(wait.mode(), EditMode::Paced);
+    EXPECT_NE(wait.spacing(), EditSpacing{});
 }
 
 TEST_F(EditFeedback, FrozenOrSilentFieldsStayBoundedWithoutSwitchingBackend) {
@@ -1774,11 +1946,11 @@ TEST_F(EditFeedback, FrozenOrSilentFieldsStayBoundedWithoutSwitchingBackend) {
         if (i % 2) wait.report(field);
         EXPECT_EQ(wait.remaining(field, time + 21000), 0u);
     }
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
     EXPECT_FALSE(wait.fallback());
 }
 
-TEST_F(EditFeedback, StalePrefixAndUntrustedSnapshotsCannotTeachFastOrFallback) {
+TEST_F(EditFeedback, StalePrefixAndUntrustedSnapshotsCannotChangeSpacingOrFallback) {
     for (int i = 0; i < 6; ++i) {
         begin();
         EXPECT_GT(report("🙂xiế", 4, 1000), 0u);
@@ -1788,28 +1960,28 @@ TEST_F(EditFeedback, StalePrefixAndUntrustedSnapshotsCannotTeachFastOrFallback) 
         begin(false);
         EXPECT_EQ(report("🙂t", 2, 40000), 0u);
     }
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
     EXPECT_FALSE(wait.fallback());
 }
 
-TEST_F(EditFeedback, FixedModeKeepsBurstAndTheStartingBudget) {
+TEST_F(EditFeedback, FixedSpacingAndBudgetIgnoreFeedback) {
     wait.setAdaptive(false);
     for (int i = 0; i < 8; ++i) success();
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
     begin();
     EXPECT_EQ(wait.remaining(field, time), 12000u);
     EXPECT_EQ(report("🙂t", 2, 40000), 0u);
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
 }
 
 TEST_F(EditFeedback, NoUinputRequiredToRecoverAfterBadFeedback) {
     wait.syncFailed();
     success();
     EXPECT_FALSE(wait.fallback());
-    EXPECT_EQ(wait.mode(), EditMode::Paced);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
 }
 
-TEST_F(ClakStateTest, ANewFocusStartsWithFreshBurstState) {
+TEST_F(ClakStateTest, ANewFocusStartsWithNoSpacing) {
     fcitx::InputContextManager manager;
     MockInputContext ic(manager, "test-app");
     ic.focusIn();
@@ -1823,13 +1995,13 @@ TEST_F(ClakStateTest, ANewFocusStartsWithFreshBurstState) {
     EXPECT_EQ(state.bufferedKeysCount(), 0u);
     EXPECT_FALSE(wait.active());
     EXPECT_FALSE(wait.fallback());
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
 }
 
 TEST_F(EditFeedback, SyncTimeoutIsNotProofOfAnEditorFailure) {
     for (int i = 0; i < 5; ++i) success();
     wait.syncLate();
-    EXPECT_EQ(wait.mode(), EditMode::Burst);
+    EXPECT_EQ(wait.spacing(), EditSpacing{});
     EXPECT_FALSE(wait.fallback());
     wait.syncFailed();
     EXPECT_TRUE(wait.fallback());
