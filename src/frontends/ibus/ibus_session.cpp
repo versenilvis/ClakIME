@@ -23,6 +23,13 @@ namespace {
 constexpr const char* kMethodNames[] = {"Telex", "VNI", "VIQR", "TeipVNI"};
 constexpr int kMethodCount = 4;
 
+#if IBUS_CHECK_VERSION(1, 5, 34)
+constexpr guint kHiddenTextHint = IBUS_INPUT_HINT_HIDDEN_TEXT;
+#else
+// A binary built with older headers can still receive this bit from a newer IBus daemon.
+constexpr guint kHiddenTextHint = 1u << 12;
+#endif
+
 bool isGnomeWayland() {
     static const bool enabled = [] {
         if (g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") != 0) return false;
@@ -470,7 +477,7 @@ bool ClakIbusSession::handleKey(const platform::KeyEventInfo& key) {
     const bool gnome = isGnomeWayland() && engine_;
     if (gnome) ibus_engine_get_content_type(engine_, &purpose, &hints);
     const bool private_field = purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN ||
-                               (hints & (IBUS_INPUT_HINT_PRIVATE | IBUS_INPUT_HINT_HIDDEN_TEXT));
+                               (hints & (IBUS_INPUT_HINT_PRIVATE | kHiddenTextHint));
     // GNOME Shell supplies a single input context for native Wayland clients.
     // Empty lines can be placeholders in Chromium editors, not the typed word.
     const bool shell_context = gnome && (capabilities_ & IBUS_CAP_FOCUS) &&
