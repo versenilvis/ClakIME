@@ -1,5 +1,6 @@
 #ifdef CLAK_HAVE_WAYLAND_VK
 #include "wayland_keyboard.h"
+#include <fcitx/surroundingtext.h>
 #include <gtest/gtest.h>
 #include <xkbcommon/xkbcommon.h>
 #include <fcitx-utils/utf8.h>
@@ -59,5 +60,39 @@ TEST(WaylandKeyboard, UnsupportedEditsCannotEmitEvenOneBackspace) {
     EXPECT_TRUE(clak::vk::plan(0, "a").empty());
     EXPECT_TRUE(clak::vk::plan(17, "a").empty());
     EXPECT_TRUE(clak::vk::plan(2, std::string(31, 'a')).empty());
+}
+
+TEST(WaylandKeyboard, WaitForMatchingUnicodeAtTheExpectedCaret) {
+    clak::ime::EditWait wait;
+    fcitx::SurroundingText text;
+    text.setText("🙂tie", 4, 4);
+    wait.start(text, 2, "iế", 1000);
+    EXPECT_EQ(wait.remaining(text, 1100), 11900u);
+    text.setText("🙂tiế", 4, 3);
+    EXPECT_GT(wait.remaining(text, 2000), 0u);
+    text.setText("tiế", 3, 3);
+    EXPECT_GT(wait.remaining(text, 3000), 0u);
+    text.setText("🙂tiế", 4, 4);
+    EXPECT_EQ(wait.remaining(text, 4000), 0u);
+    EXPECT_FALSE(wait.active());
+}
+
+TEST(WaylandKeyboard, MissingOrStaleFeedbackCannotBlockTyping) {
+    clak::ime::EditWait wait;
+    fcitx::SurroundingText text;
+    wait.start(text, 1, "đ", 1000);
+    EXPECT_EQ(wait.remaining(text, 1000), 8000u);
+    EXPECT_EQ(wait.remaining(text, 9000), 0u);
+    text.setText("a", 1, 1);
+    for (int n = 0; n < 20; ++n) {
+        wait.start(text, 1, "â", 100000);
+        auto delay = wait.remaining(text, 100000);
+        EXPECT_LE(delay, 20000u);
+        EXPECT_EQ(wait.remaining(text, 100000 + delay), 0u);
+    }
+    wait.start(text, 1, "â", 200000);
+    EXPECT_EQ(wait.remaining(text, 200000), 20000u);
+    wait.cancel();
+    EXPECT_EQ(wait.remaining(text, 200001), 0u);
 }
 #endif

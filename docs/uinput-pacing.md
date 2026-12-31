@@ -41,27 +41,30 @@ Khi bật adaptive, Clak dùng mức trễ đã đặt làm điểm khởi đầ
 
 Clak tính riêng thời gian dự kiến phát phím và phần dự phòng. Lúc đầu phần dự phòng là 250 ms. Sau đó mỗi nhóm ứng dụng tự điều chỉnh theo độ trễ và mức dao động của phản hồi, cộng thêm hai lần thời gian khứ hồi của phím chốt. Phần dự phòng tăng sau mỗi lần hết hạn và giảm dần sau khi nhận lại phản hồi. Thời hạn toàn lượt tối đa là 1 giây, hoặc 250 ms khi Fcitx5 xử lý vùng chọn. Đây là giới hạn an toàn. Khi đã nhận đủ phản hồi, Clak không đợi tới mốc này.
 
-Nhóm Claude và Google Docs học riêng. Thanh địa chỉ vẫn ưu tiên cấu hình dành cho gợi ý tự động. Tắt adaptive hoặc dùng chế độ `CLAK_SIMPLE_BACKOFF` sẽ giữ cách phát theo thời gian cố định cho từng lượt.
+Trên Fcitx5, các ô soạn web dùng chung thông số khởi đầu khi cần uinput. Clak điều chỉnh theo phản hồi của ngữ cảnh nhập. IBus vẫn giữ nhóm Claude và Google Docs riêng. Thanh địa chỉ vẫn ưu tiên cấu hình dành cho gợi ý tự động. Tắt adaptive hoặc dùng chế độ `CLAK_SIMPLE_BACKOFF` sẽ giữ cách phát theo thời gian cố định cho từng lượt.
 
 Phản hồi chỉ xác nhận phím đã quay lại frontend. Clak không đọc được nội dung cuối cùng trên các ô vẽ bằng Canvas. Backspace vật lý và phím do uinput phát có thể trùng mã, nên vẫn có khả năng nhầm khi cả hai tới cùng lúc.
 
 ---
 
-## 3. Tại sao Gecko, Terminal và Họ VSCode Cần Uinput?
+## 3. Chọn cách thay chữ trên Fcitx5
 
-1. **Gecko / Zen Browser**:
-    - Kiến trúc `libxul.so` của Gecko xử lý `delete_surrounding_text` bất đồng bộ chậm hơn nhịp gõ của người dùng. Dữ liệu ngữ cảnh trả về cho IME thường xuyên bị trễ (stale). Sử dụng Uinput phím cứng khiến Gecko xử lý xóa ở tầng cấp thấp, hoàn toàn tương thích và không bị lỗi
-2. **Terminal Native (Kitty / Ghostty / Alacritty)**:
-    - Các terminal trên Wayland thường bỏ qua lệnh xóa ngữ cảnh phức tạp của IME để bảo vệ buffer dòng lệnh. Khi nhận phím xóa từ Uinput, terminal coi đây là phím vật lý thực thụ và xử lý ngay tức khắc
-3. **Họ VSCode (Antigravity IDE / VSCode / Cursor / Windsurf)**:
-    - Terminal tích hợp bên trong IDE chạy bằng thư viện JavaScript `xterm.js` trên nền Web DOM / Canvas. `xterm.js` hoàn toàn bỏ qua lệnh `delete_surrounding_text` của Wayland. Chuyển sang Uinput với pacing 15ms/4ms giúp bash/zsh trong terminal tích hợp xóa và chèn ký tự chuẩn xác 100%, không bị lỗi lặp chữ `irỉ` hay `ỉi`
-4. **Chèn con trỏ giữa từ trên Web Browser**:
-    - Khi con trỏ chuột cắm vào giữa các từ có sẵn trong văn bản trên trình duyệt web, giao thức Wayland `delete_surrounding_text` dễ bị lỗi lệch offset của Blink. Tự động chuyển sang Uinput giúp xóa lùi và thay thế chính xác mà không làm hỏng văn bản xung quanh
+[EditField](../src/frontends/fcitx5/edit_route.h) chọn đường gửi trước khi engine xử lý phím. Trong chế độ tự động, các ô nhập thông thường có bàn phím ảo Wayland sẵn sàng dùng chung một quy tắc, kể cả khi tiêu đề tab thay đổi. Các trường hợp cần xử lý riêng gồm vùng chọn, gợi ý tự động, phím tắt, trường nhạy cảm và ứng dụng có giao thức xóa riêng. Khi giữ Backspace trong trình duyệt, Clak chuyển tiếp phím để tránh trùng mã phím trên cùng seat.
 
-## 4. Thử Virtual Keyboard trên Hyprland với Fcitx5
+Khi không có bàn phím ảo phù hợp, Clak xét khả năng sửa trực tiếp văn bản quanh con trỏ, phản hồi của các lần sửa trước và cấu hình thủ công. Một số trình soạn báo có hỗ trợ nhưng bỏ qua lệnh xóa. Đường dự phòng giữ gợi ý tương thích cho các trường hợp đã biết này. Nếu cần uinput, [prepareUinput](../src/frontends/fcitx5/uinput_timing.cpp) mới tính nhịp phát và đăng ký kết quả cần đối chiếu. Một chữ thường hoặc dấu cách tiếp theo cũng có thể xác nhận lượt thay trước.
 
-Khi chạy Fcitx5 trực tiếp, dùng `CLAK_WAYLAND_VK=1 just restart` để bật cho lần chạy này. Dùng `just restart` để quay lại mặc định nếu biến chưa được đặt trong môi trường. Có thể bỏ hẳn phần này khi biên dịch bằng `-DCLAK_WAYLAND_VK=OFF`.
+## 4. Virtual Keyboard trên Wayland với Fcitx5
 
-Trong ngữ cảnh `wayland_v2` đang có focus, Clak có thể thay một lượt uinput bằng chuỗi Backspace và phím chữ trên cùng bàn phím ảo. Ví dụ, khi gõ `aa`, Clak gửi Backspace rồi gửi phím mang ký tự `â`. Đường này dùng kết nối Wayland của Fcitx5, không cần quyền mở `/dev/uinput` và không dùng preedit. Khi bật log, tìm `layer=wayland-vk` để biết lượt nào thực sự dùng đường này.
+Clak tự bật khi kết nối Wayland của Fcitx5 cung cấp cả `zwp_virtual_keyboard_manager_v1` và `zwp_input_method_manager_v2` với một seat. Đã thử trên Hyprland. Trên compositor khác, việc công bố giao thức chưa đảm bảo ứng dụng xử lý đúng bảng phím. Khi chạy Fcitx5 trực tiếp, dùng `CLAK_WAYLAND_VK=0 just restart` để tắt cho lần chạy này và `just restart` để trở lại mặc định. Có thể bỏ phần này khi biên dịch bằng `-DCLAK_WAYLAND_VK=OFF`.
+
+Trong ngữ cảnh `wayland_v2` đang có focus, Clak ưu tiên phát Backspace và phím chữ trên cùng bàn phím ảo cho lượt thay đủ điều kiện. Ví dụ, khi gõ `aa`, Clak gửi Backspace rồi gửi phím mang ký tự `â`. Đường này dùng kết nối Wayland của Fcitx5, không cần quyền mở `/dev/uinput` và không dùng preedit. Khi bật log, tìm `layer=wayland-vk` để biết lượt nào thực sự dùng đường này.
 
 Clak kiểm tra cả chuỗi với bảng phím cố định trước khi xóa. Nếu bảng phím chưa sẵn sàng, có vùng chọn, đang xử lý gợi ý địa chỉ hoặc gặp ký tự ngoài bảng, Clak giữ cách xử lý cũ. Đường dự phòng vẫn có thể dùng uinput. Ứng dụng nhận từng phím riêng và có thể bỏ qua bảng phím. Clak không gửi lại sau khi đã phát phím để tránh xóa hoặc chèn hai lần.
+
+Ở thanh địa chỉ, Clak chỉ thử bàn phím ảo nếu con trỏ ở cuối, không có vùng chọn và phần đuôi hiển thị khớp chính xác với đoạn cần xóa. Gợi ý ẩn của Ardia vẫn dùng cách xử lý cũ.
+
+### Hàng đợi chung cho WVK và sửa văn bản quanh con trỏ
+
+Mỗi ngữ cảnh nhập có một [hàng đợi](../src/frontends/fcitx5/edit_scheduler.cpp). Phím đến trong khi chờ được phát lại theo thứ tự qua cùng hàm xử lý phím. Nếu một phím tạo lượt thay mới, hàng đợi chờ phản hồi của lượt mới. Backspace ở đầu ô chỉ đặt lại từ đang gõ và giữ các phím đã nhận sau nó. Các lượt uinput đang chờ phím chốt vẫn dùng bộ đệm trong engine Rust. Clak chỉ đặt timer khi phím mới đến trong lúc chờ kết quả thay chữ. Nếu ứng dụng báo đúng phần chữ vừa chèn và vị trí con trỏ, phím chờ được xử lý sớm. Clak kiểm tra lại sau tối đa 2 ms mỗi lượt. Giới hạn chờ khởi đầu là 12 ms, điều chỉnh trong khoảng 6–20 ms khi có dữ liệu để đối chiếu. Nếu không thể đối chiếu, giới hạn là 8 ms. Hết hạn thì Clak tiếp tục xử lý phím, không xóa lại.
+
+Khi các chữ cái đến cách nhau dưới 40 ms trên đường WVK, Clak tiếp tục từ đang gõ bằng trạng thái trong engine để tránh dựng lại từ theo dữ liệu cũ. Vùng chọn và thanh địa chỉ vẫn dùng các kiểm tra riêng. Khi gặp phím tắt hay di chuyển con trỏ, Clak xử lý các phím đã nhận trước. Khi mất focus hoặc chuyển sang ô nhạy cảm, Clak hủy hàng đợi. Log `[EDIT] queued` và `[EDIT] resume` cho biết số phím đang chờ.

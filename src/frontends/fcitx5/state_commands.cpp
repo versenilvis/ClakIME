@@ -74,18 +74,7 @@ bool ClakState::scheduleForwardBackspaceFallback(size_t count, const std::string
 }
 
 
-void ClakState::replayBufferedKeys(const std::string& initial_batch) {
-    key_buffer_.replay(
-        initial_batch,
-        [this](const platform::KeyEventInfo& k) { return handleKey(toFcitxKey(k)); },
-        [this](const std::string& s) { doCommitDirect(s); },
-        [this](const platform::KeyEventInfo& k) { if (ic_) ic_->forwardKey(toFcitxKey(k)); },
-        [this]() { return isDeleting(); },
-        nullptr
-    );
-}
-
-void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
+void ClakState::executeSessionCommands(const ClakSessionCommandList& list, const KeyTiming* timing) {
     if (!list.commands || list.count == 0) return;
     for (size_t i = 0; i < list.count; ++i) {
         const auto& cmd = list.commands[i];
@@ -129,6 +118,9 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                                 expectedCommit = list.commands[i + 1].text ? list.commands[i + 1].text : "";
                             }
                             verifier_.setExpectation(wordBefore, cmd.count, expectedCommit);
+                            if (verifier_.isPending() && ic_->hasFocus()) {
+                                edit_wait_.start(surr, cmd.count, expectedCommit, fcitx::now(CLOCK_MONOTONIC));
+                            }
                         }
                         ic_->deleteSurroundingText(cmd.offset, cmd.count);
                         logLatency(op_group_, op_start_us_, "REPLACE", "surrounding");
@@ -138,11 +130,14 @@ void ClakState::executeSessionCommands(const ClakSessionCommandList& list) {
                 break;
             }
             case CLAK_CMD_EMIT_UINPUT_BACKSPACE: {
+                const auto pacing = timing ? timing->pacing
+                    : apps::UinputPacing{cmd.post_delay_ms, cmd.gap_ms, cmd.hold_us};
+                const auto pre = timing ? timing->pre_delay : cmd.pre_delay_ms;
                 const size_t window = pacing_engine_.beginBurst(
-                    uinput_group_, cmd.count, cmd.pre_delay_ms, cmd.post_delay_ms,
-                    cmd.gap_ms, cmd.hold_us, fcitx::now(CLOCK_MONOTONIC));
+                    uinput_group_, cmd.count, pre, pacing.post_delay_ms,
+                    pacing.gap_ms, pacing.hold_us, fcitx::now(CLOCK_MONOTONIC));
                 if (!uinput::UinputTool::instance().send_backspace(
-                        cmd.count, cmd.post_delay_ms, cmd.pre_delay_ms, cmd.gap_ms, cmd.hold_us, window)) {
+                        cmd.count, pacing.post_delay_ms, pre, pacing.gap_ms, pacing.hold_us, window)) {
                     pacing_engine_.resetEditor();
                     utils::clakLog("ERROR: uinput send_backspace failed! app=" + appKey());
                     uint64_t delay_us = std::min<uint64_t>(20000ULL, 8000ULL + cmd.count * 2000ULL);

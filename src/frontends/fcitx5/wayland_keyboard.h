@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core.h"
+#include "edit_wait.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -9,6 +10,7 @@
 namespace fcitx {
 class Instance;
 class InputContext;
+class SurroundingText;
 } // namespace fcitx
 
 namespace clak::vk {
@@ -24,7 +26,8 @@ class Keyboard {
   public:
     explicit Keyboard(fcitx::Instance* instance);
     ~Keyboard();
-    bool replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now);
+    bool available(fcitx::InputContext& ic) const;
+    bool replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now, ime::EditWait& wait);
 
   private:
     struct Impl;

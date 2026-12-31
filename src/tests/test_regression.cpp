@@ -521,7 +521,7 @@ TEST_F(RegressionCorpusTest, test_regression_hyprland_stale_selection_during_ret
     EXPECT_TRUE(state.isAutofillCertain(ic.surroundingText()));
 }
 
-TEST_F(RegressionCorpusTest, ArdiaDocsCanvasUsesDedicatedAdaptiveDelay) {
+TEST_F(RegressionCorpusTest, ArdiaDocsCanvasUsesSharedEditorPacing) {
     platform::setMockActiveWindow(platform::WindowInfo{"ardia", "Notes - Google Docs - Ardia", 1234});
     MockInputContext ic(instance_->inputContextManager(), "ardia");
     ic.setFrontend("wayland_v2");
@@ -536,8 +536,8 @@ TEST_F(RegressionCorpusTest, ArdiaDocsCanvasUsesDedicatedAdaptiveDelay) {
     });
     ic.typeString("dd", &state);
     ASSERT_EQ(state.expectedBackspaces(), 2u);
-    EXPECT_EQ(delay, 16u);
-    EXPECT_EQ(gap, 3u);
+    EXPECT_EQ(delay, config::kDraftJsPostDelayMs);
+    EXPECT_EQ(gap, config::kDraftJsGapMs);
     ic.sendCleanBackspace(&state);
     ic.sendCleanBackspace(&state);
     ASSERT_FALSE(ic.commits.empty());
@@ -1608,9 +1608,12 @@ TEST_F(RegressionCorpusTest, test_regression_vscode_terminal_capability_flag_imm
 
 TEST_F(RegressionCorpusTest, test_regression_surrounding_subframe_rapid_replacement_buffered_and_replayed) {
     platform::setMockActiveWindow(platform::WindowInfo{"antigravity-ide", "antigravity", 1234});
-    MockInputContext ic(instance_->inputContextManager(), "antigravity-ide");
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "antigravity-ide");
     ic.setFrontend("wayland_v2");
-    auto* state = ic.propertyFor(&engine_->factory());
+    ic.focusIn();
+    ime::ClakState focused(engine_.get(), &ic);
+    auto* state = &focused;
 
     // type d, o, d to get đo
     ic.setSurrounding("", 0, 0);
@@ -1748,7 +1751,7 @@ TEST_F(RegressionCorpusTest, test_regression_buffered_forward_key_batches_with_p
 }
 
 TEST_F(RegressionCorpusTest, EditorFeedbackRequiresVisibleReplacementsAcrossBrowserProfiles) {
-    for (const char* site : {"x.com", "tiktok.com"}) {
+    for (const char* site : {"x.com", "tiktok.com", "claude.ai", "docs.google.com"}) {
         SCOPED_TRACE(site);
         platform::setMockActiveWindow(platform::WindowInfo{"helium", site, 1234});
         MockInputContext ic(instance_->inputContextManager(), "helium");
@@ -1838,7 +1841,7 @@ TEST_F(RegressionCorpusTest, test_regression_tiktok_uses_uinput_with_draftjs_pac
     unsetenv("CLAK_ADAPTIVE");
 }
 
-TEST_F(RegressionCorpusTest, ClaudeSearchUsesDedicatedUinputPacing) {
+TEST_F(RegressionCorpusTest, ClaudeSearchUsesSharedEditorPacing) {
     setenv("CLAK_ADAPTIVE", "1", 1);
     platform::setMockActiveWindow(platform::WindowInfo{"helium", "claude.ai", 1234});
     MockInputContext ic(instance_->inputContextManager(), "helium");
@@ -1862,8 +1865,8 @@ TEST_F(RegressionCorpusTest, ClaudeSearchUsesDedicatedUinputPacing) {
 
     EXPECT_TRUE(state->isDeleting());
     EXPECT_EQ(uinput_calls, 1u);
-    EXPECT_EQ(state->currentProfile()->name(), "Claude-Uinput");
-    EXPECT_EQ(last_post_delay, 16u);
+    EXPECT_EQ(state->currentProfile()->name(), "DraftJS-Uinput");
+    EXPECT_EQ(last_post_delay, config::kDraftJsPostDelayMs);
     EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
 
     ic.sendCleanBackspace(state);
@@ -1902,9 +1905,9 @@ TEST_F(RegressionCorpusTest, ClaudeChatUsesUinputFromFirstEditWithoutPreedit) {
         ic.typeChar('d', &state);
         ic.setSurrounding("d\n", 1, 1);
         ic.typeChar('d', &state);
-        ASSERT_EQ(state.currentProfile()->name(), "Claude-Uinput");
-        EXPECT_EQ(delay, 16u);
-        EXPECT_EQ(gap, 3u);
+        ASSERT_EQ(state.currentProfile()->name(), "DraftJS-Uinput");
+        EXPECT_EQ(delay, config::kDraftJsPostDelayMs);
+        EXPECT_EQ(gap, config::kDraftJsGapMs);
         ASSERT_EQ(state.expectedBackspaces(), 2u);
         EXPECT_TRUE(ic.inputPanel().clientPreedit().empty());
         ic.sendCleanBackspace(&state);

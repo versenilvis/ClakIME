@@ -486,3 +486,33 @@ fn keyboard_edit_does_not_take_autofill_or_buffered_requests() {
         assert_eq!(session.pending_commit(), "đ");
     }
 }
+
+#[test]
+fn address_bar_keyboard_edit_checks_visible_suffix() {
+    let mut session = ClakSession::new(Method::Telex);
+    for _ in 0..2 {
+        session.process_key(
+            'a' as u32,
+            "a",
+            false,
+            None,
+            0,
+            0,
+            DELETION_UINPUT,
+            0,
+            10,
+            0,
+            2,
+            0,
+            250000,
+            1,
+        );
+    }
+    let matches = |before: &CStr| unsafe {
+        crate::ffi::clak_session_matches_keyboard_suffix(&session, before.as_ptr())
+    };
+    assert!(matches(c"đùa"));
+    assert!(!matches(c"đù"));
+    assert!(!matches(c"abc"));
+    assert!(session.take_keyboard_edit(1));
+}

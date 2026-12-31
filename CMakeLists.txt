@@ -206,6 +206,8 @@ set(CLAK_SOURCES
     src/frontends/fcitx5/state.cpp
     src/frontends/fcitx5/state_commands.cpp
     src/frontends/fcitx5/state_keys.cpp
+    src/frontends/fcitx5/edit_scheduler.cpp
+    src/frontends/fcitx5/uinput_timing.cpp
     src/frontends/fcitx5/engine.cpp
 )
 
@@ -220,7 +222,8 @@ if(CLAK_WAYLAND_VK AND PKG_CONFIG_FOUND)
             COMMAND ${CLAK_SCANNER} client-header ${VK_XML} clak-vk.h
             COMMAND ${CLAK_SCANNER} private-code ${VK_XML} clak-vk.c
             DEPENDS ${VK_XML} VERBATIM)
-        list(APPEND CLAK_SOURCES src/frontends/fcitx5/wayland_keyboard.cpp clak-vk.c clak-vk.h)
+        list(APPEND CLAK_SOURCES src/frontends/fcitx5/wayland_keyboard.cpp
+            clak-vk.c clak-vk.h)
         set(CLAK_VK_LIB PkgConfig::CLAK_VK)
         add_compile_definitions(CLAK_HAVE_WAYLAND_VK)
     endif()

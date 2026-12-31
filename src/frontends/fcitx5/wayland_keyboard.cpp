@@ -1,6 +1,7 @@
 #include "wayland_keyboard.h"
 #include "clak-vk.h"
 #include "platform/log.h"
+#include <fcitx-utils/event.h>
 
 #include <fcitx-module/wayland/wayland_public.h>
 #include <fcitx/addonmanager.h>
@@ -59,7 +60,7 @@ struct Connection {
     zwp_virtual_keyboard_manager_v1* manager = nullptr;
     zwp_virtual_keyboard_v1* keyboard = nullptr;
     wl_callback* sync = nullptr;
-    uint32_t seatId = 0, managerId = 0;
+    uint32_t seatId = 0, managerId = 0, inputMethodId = 0;
     bool disabled = false;
 
     Connection(wl_display* d, fcitx::FocusGroup* g)
@@ -77,17 +78,19 @@ struct Connection {
                     static const wl_seat_listener seatListener = {[](void*, wl_seat*, uint32_t) {}, nullptr};
                     if (c.seat)
                         wl_seat_add_listener(c.seat, &seatListener, nullptr);
+                } else if (!strcmp(name, "zwp_input_method_manager_v2")) {
+                    c.inputMethodId = id;
                 } else if (!strcmp(name, "zwp_virtual_keyboard_manager_v1")) {
                     c.managerId = id;
                     c.manager = static_cast<zwp_virtual_keyboard_manager_v1*>(
                         wl_registry_bind(reg, id, &zwp_virtual_keyboard_manager_v1_interface, 1));
                 }
-                if (c.manager && c.seat && !c.keyboard)
+                if (c.inputMethodId && c.manager && c.seat && !c.keyboard)
                     c.ready();
             },
             [](void* data, wl_registry*, uint32_t id) {
                 auto& c = *static_cast<Connection*>(data);
-                if (id == c.seatId || id == c.managerId)
+                if (id == c.seatId || id == c.managerId || id == c.inputMethodId)
                     c.disabled = true;
             }};
         if (registry)
@@ -108,7 +111,7 @@ struct Connection {
     }
 
     bool ready() {
-        if (disabled || !seat || !manager || wl_display_get_error(display))
+        if (disabled || !inputMethodId || !seat || !manager || wl_display_get_error(display))
             return false;
         if (keyboard)
             return !sync;
@@ -162,6 +165,17 @@ std::vector<Stroke> plan(size_t erased, const std::string& text) {
 }
 
 struct Keyboard::Impl {
+    Connection* forContext(fcitx::InputContext& ic) const {
+        if (!ic.frontend() || !ic.hasFocus() || !ic.focusGroup() ||
+            std::string_view(ic.frontend()) != "wayland_v2")
+            return nullptr;
+        for (const auto& item : connections) {
+            auto& c = *item.second;
+            if (c.group == ic.focusGroup() && c.ready()) return &c;
+        }
+        return nullptr;
+    }
+
     std::unordered_map<wl_display*, std::unique_ptr<Connection>> connections;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionCreated>> created;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionClosed>> closed;
@@ -169,7 +183,7 @@ struct Keyboard::Impl {
 
 Keyboard::Keyboard(fcitx::Instance* instance) {
     const char* mode = getenv("CLAK_WAYLAND_VK");
-    if (!mode || strcmp(mode, "1") || !getenv("HYPRLAND_INSTANCE_SIGNATURE"))
+    if (mode && strcmp(mode, "1"))
         return;
     auto* wayland = instance->addonManager().addon("wayland", false);
     if (!wayland)
@@ -181,40 +195,39 @@ Keyboard::Keyboard(fcitx::Instance* instance) {
         });
     impl_->closed = wayland->call<fcitx::IWaylandModule::addConnectionClosedCallback>(
         [this](const std::string&, wl_display* display) { impl_->connections.erase(display); });
-    utils::clakLog("[VK] enabled for Hyprland");
 }
 Keyboard::~Keyboard() = default;
 
-bool Keyboard::replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now) {
-    if (!impl_ || !ic.frontend() || !ic.hasFocus() || !ic.focusGroup() ||
-        std::string_view(ic.frontend()) != "wayland_v2")
-        return false;
-    for (const auto& item : impl_->connections) {
-        auto& c = *item.second;
-        if (c.group != ic.focusGroup() || !c.ready())
-            continue;
-        const auto count = clak_session_expected_backspaces(session);
-        if (count < 2)
-            return false;
-        const auto keys = plan(count - 1, clak_session_pending_commit(session));
-        if (keys.empty() || !clak_session_take_keyboard_edit(session, count - 1))
-            return false;
+bool Keyboard::available(fcitx::InputContext& ic) const {
+    return impl_ && impl_->forContext(ic);
+}
 
-        // All checks precede the first event. Never retry a partially sent edit.
-        uint32_t group = 0;
-        zwp_virtual_keyboard_v1_modifiers(c.keyboard, 0, 0, 0, group);
-        for (auto key : keys) {
-            if (group != key.group) {
-                group = key.group;
-                zwp_virtual_keyboard_v1_modifiers(c.keyboard, 0, 0, 0, group);
-            }
-            zwp_virtual_keyboard_v1_key(c.keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
-            zwp_virtual_keyboard_v1_key(c.keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
+bool Keyboard::replace(fcitx::InputContext& ic, ClakSession* session, uint64_t now, ime::EditWait& wait) {
+    auto* connection = impl_ ? impl_->forContext(ic) : nullptr;
+    if (!connection) return false;
+    auto* keyboard = connection->keyboard;
+    const auto count = clak_session_expected_backspaces(session);
+    if (count < 2)
+        return false;
+    const std::string replacement = clak_session_pending_commit(session);
+    const auto keys = plan(count - 1, replacement);
+    if (keys.empty() || !clak_session_take_keyboard_edit(session, count - 1))
+        return false;
+
+    // All checks precede the first event. Never retry a partially sent edit.
+    uint32_t group = 0;
+    zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
+    for (auto key : keys) {
+        if (group != key.group) {
+            group = key.group;
+            zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
         }
-        if (group)
-            zwp_virtual_keyboard_v1_modifiers(c.keyboard, 0, 0, 0, 0);
-        return true;
+        zwp_virtual_keyboard_v1_key(keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
+        zwp_virtual_keyboard_v1_key(keyboard, now / 1000, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
     }
-    return false;
+    if (group)
+        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
+    wait.start(ic.surroundingText(), count - 1, replacement, fcitx::now(CLOCK_MONOTONIC));
+    return true;
 }
 } // namespace clak::vk

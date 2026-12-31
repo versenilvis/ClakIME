@@ -3,6 +3,7 @@
 #include <fcitx-utils/event.h>
 #include "mock_input_context.h"
 #include "state.h"
+#include "edit_route.h"
 #include "engine.h"
 #include "core.h"
 #include "platform/uinput.h"
@@ -1523,3 +1524,162 @@ TEST_F(ClakStateTest, GivenUnknownChromiumBrowserWithSessionsDir_AutoDetectsBrow
 
 } // namespace test
 } // namespace clak
+
+namespace clak::test {
+TEST(EditRoute, KeyboardDependsOnFieldCapabilities) {
+    using ime::EditRoute;
+    ime::EditField field{};
+    field.surrounding = true;
+    EXPECT_EQ(field.route(), EditRoute::Surrounding);
+    field.keyboardReady = true;
+    EXPECT_EQ(field.route(), EditRoute::Keyboard);
+    field.requireKeys = true;
+    EXPECT_EQ(field.route(), EditRoute::Keyboard);
+    for (auto flag : {&ime::EditField::selected, &ime::EditField::completion,
+                      &ime::EditField::modified, &ime::EditField::sensitive}) {
+        auto guarded = field;
+        guarded.*flag = true;
+        EXPECT_EQ(guarded.route(), EditRoute::Uinput);
+    }
+    field.browserBackspace = true;
+    EXPECT_EQ(field.route(), EditRoute::Forward);
+    field.committedDel = true;
+    EXPECT_EQ(field.route(), EditRoute::CommittedDel);
+    field = {};
+    field.custom = true;
+    EXPECT_EQ(field.route(), EditRoute::Custom);
+}
+
+TEST_F(ClakStateTest, EditSchedulerBackspaceResetPreservesFollowingLetters) {
+    for (bool selection : {false, true}) {
+        fcitx::InputContextManager manager;
+        MockInputContext ic(manager, "test-app");
+        ic.focusIn();
+        ime::ClakState state(engine_.get(), &ic);
+        ic.setSurrounding("a", selection ? 1 : 0, 0);
+        state.editWait().start(ic.surroundingText(), 1, "â", fcitx::now(CLOCK_MONOTONIC));
+        ASSERT_TRUE(ic.sendCleanBackspace(&state));
+        ASSERT_TRUE(ic.typeChar('n', &state));
+        ASSERT_TRUE(ic.typeChar('m', &state));
+        ASSERT_EQ(state.bufferedKeysCount(), 3u);
+        ic.sendKey(FcitxKey_Left, fcitx::KeyStates(), false, &state);
+        ASSERT_EQ(ic.forwarded_keys.size(), 3u);
+        EXPECT_EQ(ic.forwarded_keys[0].sym(), FcitxKey_BackSpace);
+        EXPECT_EQ(ic.forwarded_keys[1].sym(), FcitxKey_n);
+        EXPECT_EQ(ic.forwarded_keys[2].sym(), FcitxKey_m);
+        EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    }
+}
+
+TEST_F(ClakStateTest, EditSchedulerForwardsCapturedReleaseOnDbus) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.setFrontend("dbus");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    std::vector<bool> releases;
+    ic.on_forward_key = [&](const fcitx::ForwardKeyEvent& e) { releases.push_back(e.isRelease()); };
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    ASSERT_TRUE(ic.typeChar('n', &state));
+    ASSERT_TRUE(ic.sendKey(FcitxKey_n, fcitx::KeyStates(), true, &state));
+    ic.sendKey(FcitxKey_Left, fcitx::KeyStates(), false, &state);
+    EXPECT_EQ(releases, (std::vector<bool>{false, true}));
+}
+
+TEST_F(ClakStateTest, EditSchedulerReplaysBurstOnceInOrder) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.setFrontend("wayland_v2");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    ic.invalidateSurrounding();
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    for (char c : std::string("bnm")) {
+        EXPECT_TRUE(ic.typeChar(c, &state));
+        EXPECT_TRUE(ic.sendKey(static_cast<fcitx::KeySym>(c), fcitx::KeyStates(), true, &state));
+    }
+    EXPECT_EQ(state.bufferedKeysCount(), 3u);
+    EXPECT_TRUE(ic.forwarded_keys.empty());
+    auto exit = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 40000, 0,
+        [this](fcitx::EventSourceTime*, uint64_t) { instance_->eventLoop().exit(); return true; });
+    instance_->eventLoop().exec();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    std::string output;
+    for (auto k : ic.forwarded_keys) output += fcitx::Key::keySymToUTF8(k.sym());
+    EXPECT_EQ(output, "bnm");
+    EXPECT_TRUE(ic.commits.empty());
+    EXPECT_FALSE(state.isRepeating());
+}
+
+TEST_F(ClakStateTest, EditSchedulerCancelsOnFocusResetOrSensitiveField) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    auto enqueue = [&] {
+        state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+        EXPECT_TRUE(ic.typeChar('b', &state));
+        EXPECT_EQ(state.bufferedKeysCount(), 1u);
+    };
+    enqueue();
+    state.onFocusChanged();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    enqueue();
+    state.reset(true);
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    enqueue();
+    state.onDeactivate();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    enqueue();
+    ic.setPasswordCapability(true);
+    EXPECT_FALSE(ic.typeChar('n', &state));
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_TRUE(ic.forwarded_keys.empty());
+    EXPECT_TRUE(ic.commits.empty());
+}
+TEST_F(ClakStateTest, EditSchedulerFlushesBeforeShortcutAndKeepsBackspaceOrder) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    ic.invalidateSurrounding();
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    EXPECT_TRUE(ic.typeChar('b', &state));
+    EXPECT_TRUE(ic.sendCleanBackspace(&state));
+    EXPECT_TRUE(ic.typeChar('n', &state));
+    EXPECT_FALSE(ic.sendKey(FcitxKey_Left, fcitx::KeyStates(), false, &state));
+    ASSERT_EQ(ic.forwarded_keys.size(), 3u);
+    EXPECT_EQ(ic.forwarded_keys[0].sym(), FcitxKey_b);
+    EXPECT_EQ(ic.forwarded_keys[1].sym(), FcitxKey_BackSpace);
+    EXPECT_EQ(ic.forwarded_keys[2].sym(), FcitxKey_n);
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+    EXPECT_FALSE(state.editWait().active());
+}
+
+TEST_F(ClakStateTest, EditSchedulerStopsDrainingWhenAnotherEditStarts) {
+    fcitx::InputContextManager manager;
+    MockInputContext ic(manager, "test-app");
+    ic.focusIn();
+    ime::ClakState state(engine_.get(), &ic);
+    ic.setSurrounding("d", 1, 1);
+    state.editWait().start(ic.surroundingText(), 1, "đ", fcitx::now(CLOCK_MONOTONIC));
+    bool first = true;
+    ic.on_forward_key = [&](const fcitx::ForwardKeyEvent&) {
+        if (first) {
+            first = false;
+            instance_->eventLoop().exit();
+            state.editWait().start(ic.surroundingText(), 1, "â", fcitx::now(CLOCK_MONOTONIC));
+        }
+    };
+    EXPECT_TRUE(ic.typeChar('b', &state));
+    EXPECT_TRUE(ic.typeChar('n', &state));
+    ic.setSurrounding("đ", 1, 1);
+    auto exit = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 100000, 0,
+        [this](fcitx::EventSourceTime*, uint64_t) { instance_->eventLoop().exit(); return true; });
+    instance_->eventLoop().exec();
+    EXPECT_EQ(ic.forwarded_keys.size(), 1u);
+    EXPECT_EQ(state.bufferedKeysCount(), 1u);
+    state.onFocusChanged();
+    EXPECT_EQ(state.bufferedKeysCount(), 0u);
+}
+} // namespace clak::test

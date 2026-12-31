@@ -103,6 +103,10 @@ impl ClakContext {
         }
     }
 
+    pub(crate) fn deleted_text(&self) -> &str {
+        self.delete_buf.to_str().unwrap_or_default()
+    }
+
     pub fn is_composing(&self) -> bool {
         !self.last_composed.is_empty() || !self.raw_buffer.is_empty()
     }

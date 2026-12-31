@@ -79,6 +79,7 @@ public:
                                    size_t cursor, uint64_t now_us);
     void expectEdit(const std::string& text, size_t cursor, size_t erased,
                     const std::string& added, uint64_t now_us);
+    bool awaitingEditorFeedback() const { return editor_.pending; }
     uint32_t verifiedEdits() const { return editor_.matches; }
     void resetEditor() { editor_ = {}; }
 
