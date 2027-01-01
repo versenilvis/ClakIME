@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.11.1](https://github.com/versenilvis/ClakIME/releases/tag/v0.11.1) - 2027-01-01
+
+### Bug fixes
+
+- Preserve held Shift in Fcitx5 and validate uppercase Telex syllables ([b111b5](https://github.com/versenilvis/ClakIME/commit/b111b5b2841edde107ee5c28587d7dd44367df1e))
+
 ## [v0.11.0](https://github.com/versenilvis/ClakIME/releases/tag/v0.11.0) - 2026-12-31
 
 ### Bug fixes
