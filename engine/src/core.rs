@@ -219,6 +219,18 @@ impl ClakCore {
             ),
             Method::Viqr => engine::convert_viqr_impl(input, self.free_marking),
         };
+        // Uppercase runs can be acronyms. Do not consume a Telex key if
+        // the result cannot form a Vietnamese syllable, even mid-word.
+        if matches!(self.method, Method::Telex | Method::TeipVni)
+            && !composed.is_ascii()
+            && input.bytes().all(|b| b.is_ascii_uppercase())
+            && !spelling::accepts_delayed_mark(&composed, self.allow_foreign_consonants)
+            && !self.is_exact_dict_word(&composed)
+            // A doubled D is independent of an unfinished vowel cluster.
+            && !composed.strip_prefix('Đ').is_some_and(|rest| rest.chars().all(spelling::is_vowel))
+        {
+            return input.to_owned();
+        }
         let is_en = crate::english_dict::is_english(input);
         let is_foreign_initial =
             self.allow_foreign_consonants && starts_with_foreign_initial(&composed);
@@ -487,6 +499,41 @@ mod tests {
         e.set_auto_restore(auto_restore);
         e.set_dict(dict);
         e
+    }
+
+    #[test]
+    fn uppercase_telex_respects_syllables_and_foreign_initials() {
+        for dict in [false, true] {
+            for free in [false, true] {
+                let mut e = eng(true, dict);
+                e.set_free_marking(free);
+                for raw in [
+                    "FIF", "FIFO", "FISH", "FIRE", "FIRST", "JSON", "HTTP", "USB", "URL", "ASYNC",
+                    "WINDOWS", "SERVER", "CPU", "GPU", "DDR",
+                ] {
+                    assert_eq!(e.transform(raw), raw);
+                }
+                for (raw, word) in [
+                    ("DD", "Đ"),
+                    ("DDIE", "ĐIE"),
+                    ("DDIEENJ", "ĐIỆN"),
+                    ("DDUO", "ĐUO"),
+                    ("DDUOWCJ", "ĐƯỢC"),
+                    ("DDAAY", "ĐÂY"),
+                    ("DDANG", "ĐANG"),
+                    ("VIEETJ", "VIỆT"),
+                    ("TIEENGS", "TIẾNG"),
+                    ("NGUOWIF", "NGƯỜI"),
+                    ("TRUOWNGF", "TRƯỜNG"),
+                    ("CHOJN", "CHỌN"),
+                    ("AAM", "ÂM"),
+                ] {
+                    assert_eq!(e.transform(raw), word, "{raw}");
+                }
+                e.set_allow_foreign_consonants(true);
+                assert_eq!(e.transform("FAIR"), "FẢI");
+            }
+        }
     }
 
     #[test]

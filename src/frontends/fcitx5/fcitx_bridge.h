@@ -20,6 +20,15 @@ inline platform::SurroundingSnapshot toSnapshot(const fcitx::SurroundingText& su
     return snap;
 }
 
+// Fcitx folds Shift into printable keysyms during normalization. Keep
+// the normalized symbol, but do not let WVK clear a still-held modifier.
+inline fcitx::Key typingKey(const fcitx::KeyEvent& event) {
+    auto key = event.key();
+    if (event.rawKey().states().test(fcitx::KeyState::Shift))
+        return fcitx::Key(key.sym(), key.states() | fcitx::KeyState::Shift, key.code());
+    return key;
+}
+
 inline platform::KeyEventInfo toKeyInfo(const fcitx::Key& key) {
     platform::KeyEventInfo info;
     info.sym = key.sym();

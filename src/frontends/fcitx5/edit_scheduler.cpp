@@ -306,8 +306,13 @@ bool ClakState::deferKey(fcitx::KeyEvent& event) {
         cancelDeferredKeys();
         return false;
     }
+    // Queue normalized letters, but replay the raw modifier state before Shift is released.
     const auto key = event.key();
     if (event.isRelease()) {
+        if (key.sym() == FcitxKey_Shift_L || key.sym() == FcitxKey_Shift_R) {
+            drainDeferredKeys(true);
+            return false;
+        }
         for (auto& pending : deferred_keys_) {
             if (!pending.released && pending.raw.sym() == event.rawKey().sym()) {
                 pending.released = true;

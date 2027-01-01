@@ -1526,6 +1526,45 @@ TEST_F(ClakStateTest, GivenUnknownChromiumBrowserWithSessionsDir_AutoDetectsBrow
 } // namespace clak
 
 namespace clak::test {
+TEST_F(ClakStateTest, HeldShiftSurvivesNormalizationAndExcludesVirtualKeyboard) {
+    MockInputContext ic(instance_->inputContextManager());
+    for (auto sym : {FcitxKey_F, FcitxKey_I, FcitxKey_O, FcitxKey_D, FcitxKey_A}) {
+        fcitx::KeyEvent event(&ic, fcitx::Key(sym, fcitx::KeyState::Shift), false);
+        const auto key = ime::typingKey(event);
+        EXPECT_EQ(key.sym(), sym);
+        ime::EditField field;
+        field.keyboardReady = field.surrounding = true;
+        field.modified = key.states().test(fcitx::KeyState::Shift);
+        EXPECT_EQ(field.route(), ime::EditRoute::Surrounding);
+        EXPECT_TRUE(ime::toKeyInfo(key).shift);
+    }
+}
+
+TEST_F(ClakStateTest, HeldShiftTypesAcronymsAndVietnameseUntilRelease) {
+    MockInputContext ic(instance_->inputContextManager());
+    ic.auto_update_surrounding = true;
+    ime::ClakState state(engine_.get(), &ic);
+    for (const auto& [raw, expected] : std::vector<std::pair<std::string, std::string>>{
+             {"FIFO", "FIFO"}, {"FISH", "FISH"}, {"FIRST", "FIRST"}, {"FILE", "FILE"},
+             {"WIFI", "WIFI"}, {"HTTP", "HTTP"}, {"JSON", "JSON"}, {"CPU", "CPU"},
+             {"DDAAY", "ĐÂY"}, {"TIEENGS", "TIẾNG"}, {"VIEETJ", "VIỆT"}, {"NAM", "NAM"},
+             {"TRUOWNGF", "TRƯỜNG"}, {"NGUOWIF", "NGƯỜI"}, {"DDUWOWCJ", "ĐƯỢC"},
+             {"CHOJN", "CHỌN"}, {"AAM", "ÂM"}}) {
+        state.reset(true);
+        ic.setSurrounding("", 0, 0);
+        ic.sendKey(FcitxKey_Shift_L, fcitx::KeyStates{}, false, &state);
+        for (char ch : raw) {
+            const auto sym = static_cast<fcitx::KeySym>(ch);
+            ic.sendKey(sym, fcitx::KeyState::Shift, false, &state);
+            ic.sendKey(sym, fcitx::KeyState::Shift, true, &state);
+        }
+        ic.sendKey(FcitxKey_Shift_L, fcitx::KeyStates{}, true, &state);
+        EXPECT_EQ(ic.surroundingText().text(), expected) << raw;
+        ic.typeString(" abc", &state);
+        EXPECT_EQ(ic.surroundingText().text(), expected + " abc") << raw;
+    }
+}
+
 TEST(EditRoute, KeyboardDependsOnFieldCapabilities) {
     using ime::EditRoute;
     ime::EditField field{};

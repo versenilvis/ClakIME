@@ -469,7 +469,7 @@ void ClakState::dispatchKey(fcitx::KeyEvent& keyEvent) {
     }
 
     std::string app = appKey();
-    const auto& key = keyEvent.key();
+    const auto key = typingKey(keyEvent);
 
     if (repeat_handler_.heldKey().sym != 0 && keyEvent.isRelease()) {
         repeat_handler_.cancel();
